@@ -264,6 +264,44 @@ interface InputEventView {
 
 interface BeforeAgentStartEventView {
   prompt?: string;
+  reason?: string;
+}
+
+interface PersonalDocItem {
+  id: number;
+  name: string;
+  content: string;
+  isEnabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+interface PersonalDocResolutionItem {
+  id: number;
+  docId: number;
+  repo: string;
+  personalStatement: string;
+  agentsStatement: string;
+  winner: "personal" | "agents" | string;
+  updatedAt?: string;
+}
+
+interface ContradictionRecord {
+  docId: number;
+  docName: string;
+  personalStatement: string;
+  agentsStatement: string;
+  agentsSource: string;
+  warningMessage: string;
+  sharedKeywords?: string[];
+  resolutionId?: number | null;
+  winner?: "personal" | "agents" | string | null;
+}
+
+interface PersonalDocsResponse {
+  docs?: PersonalDocItem[];
+  resolutions?: PersonalDocResolutionItem[];
+  contradictions?: ContradictionRecord[];
 }
 
 interface AgentEndEventView {
@@ -274,7 +312,7 @@ interface ExtensionHostAPI {
   on: {
     (event: "session_start" | "session_switch", handler: (event: unknown, ctx: ExtensionContextView) => Promise<void> | void): void;
     (event: "input", handler: (event: InputEventView, ctx: ExtensionContextView) => Promise<void> | void): void;
-    (event: "before_agent_start", handler: (event: BeforeAgentStartEventView, ctx: ExtensionContextView) => Promise<void> | void): void;
+    (event: "before_agent_start", handler: (event: BeforeAgentStartEventView, ctx: ExtensionContextView) => Promise<unknown> | unknown): void;
     (event: "agent_end", handler: (event: AgentEndEventView, ctx: ExtensionContextView) => Promise<void> | void): void;
   };
   getSessionName?: () => string | undefined;
@@ -776,6 +814,143 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
   let turnTreeBefore: string | undefined;
   let turnQuotaBefore: CopilotQuotaSnapshot | undefined;
   let pendingSuggestionIds: number[] = [];
+  let cachedPersonalDocsBlock = "";
+  let personalDocsInjectedInSession = false;
+  const warnedContradictionKeys = new Set<string>();
+
+  function buildEffectivePersonalDocsBlock(
+    docs: PersonalDocItem[],
+    resolutions: PersonalDocResolutionItem[],
+  ): string {
+    const enabledDocs = docs.filter(d => d && d.isEnabled && typeof d.content === "string" && d.content.trim().length > 0);
+    if (enabledDocs.length === 0) return "";
+
+    const sections: string[] = [];
+    const agentsOverrides: string[] = [];
+
+    for (const doc of enabledDocs) {
+      const disregardedPersonalStmts = new Set(
+        resolutions
+          .filter(r => r.docId === doc.id && String(r.winner).toLowerCase() === "agents" && r.personalStatement)
+          .map(r => r.personalStatement.trim().toLowerCase()),
+      );
+
+      for (const r of resolutions) {
+        if (r.docId === doc.id && String(r.winner).toLowerCase() === "personal" && r.agentsStatement?.trim()) {
+          agentsOverrides.push(
+            `- Disregard "${r.agentsStatement.trim()}" from AGENTS.md (superseded by ${doc.name}: "${r.personalStatement.trim()}")`,
+          );
+        }
+      }
+
+      const filteredLines = doc.content.split(/\r?\n/).filter(line => {
+        const cleaned = line.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, "").trim().toLowerCase();
+        if (cleaned.length >= 12 && disregardedPersonalStmts.has(cleaned)) {
+          return false;
+        }
+        return true;
+      });
+
+      const body = filteredLines.join("\n").trim();
+      if (body) {
+        sections.push(`<file path="omp-history://${doc.name}">\n${body}\n</file>`);
+      }
+    }
+
+    if (sections.length === 0) return "";
+
+    let block = `<omp-history-personal-docs>\nAdditional personal context files loaded from omp-history (applied on top of AGENTS.md):\n${sections.join("\n\n")}`;
+    if (agentsOverrides.length > 0) {
+      block += `\n\n## Contradiction Resolutions (Active Overrides)\n${agentsOverrides.join("\n")}`;
+    }
+    block += `\n</omp-history-personal-docs>`;
+    return block;
+  }
+
+  async function loadAndCheckPersonalDocs(
+    ctx: ExtensionContextView,
+    options: { interactiveResolve?: boolean } = {},
+  ): Promise<void> {
+    const baseUrl = resolveBaseUrl();
+    if (!baseUrl) return;
+
+    const effectiveCwd = ctx?.cwd || process.cwd();
+    const repo = resolveRepoName(effectiveCwd);
+    const repoPath = resolveRepoRootPath(effectiveCwd);
+
+    try {
+      const url = `${baseUrl}/api/personal-docs?enabledOnly=true&repo=${encodeURIComponent(repo)}&repoPath=${encodeURIComponent(repoPath)}`;
+      const res = await fetch(url, {
+        method: "GET",
+        headers: buildRequestHeaders(),
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!res.ok) return;
+
+      const data = (await res.json()) as PersonalDocsResponse;
+      const docs = Array.isArray(data?.docs) ? data.docs : [];
+      const resolutions = Array.isArray(data?.resolutions) ? data.resolutions : [];
+      const contradictions = Array.isArray(data?.contradictions) ? data.contradictions : [];
+
+      for (const c of contradictions) {
+        const key = `${c.docId}::${c.personalStatement}::${c.agentsStatement}`;
+        const isUnresolved = !c.winner || String(c.winner).trim().length === 0;
+        if (isUnresolved && !warnedContradictionKeys.has(key)) {
+          warnedContradictionKeys.add(key);
+          const warningText =
+            c.warningMessage ||
+            `In omp-history ${c.docName} this "${c.personalStatement}" contradicts "${c.agentsStatement}" within ${c.agentsSource || "AGENTS.md"}`;
+          ctx?.ui?.notify?.(warningText, "warning");
+        }
+
+        if ((isUnresolved || options.interactiveResolve) && options.interactiveResolve && ctx?.hasUI && typeof ctx?.ui?.select === "function") {
+          const choice = await ctx.ui.select(
+            `Contradiction: ${c.docName} ("${c.personalStatement}") vs ${c.agentsSource || "AGENTS.md"} ("${c.agentsStatement}")`,
+            [
+              `${c.docName} wins (disregard AGENTS.md statement)`,
+              `AGENTS.md wins (disregard ${c.docName} statement)`,
+              "Skip for now",
+            ],
+          );
+          if (choice && !choice.startsWith("Skip")) {
+            const winner = choice.startsWith(c.docName) ? "personal" : "agents";
+            await fetch(`${baseUrl}/api/personal-docs/resolutions`, {
+              method: "POST",
+              headers: buildRequestHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({
+                docId: c.docId,
+                repo,
+                personalStatement: c.personalStatement,
+                agentsStatement: c.agentsStatement,
+                winner,
+              }),
+              signal: AbortSignal.timeout(3500),
+            });
+            const existingIdx = resolutions.findIndex(
+              r => r.docId === c.docId && r.personalStatement === c.personalStatement,
+            );
+            const updatedRes: PersonalDocResolutionItem = {
+              id: 0,
+              docId: c.docId,
+              repo,
+              personalStatement: c.personalStatement,
+              agentsStatement: c.agentsStatement,
+              winner,
+            };
+            if (existingIdx >= 0) {
+              resolutions[existingIdx] = updatedRes;
+            } else {
+              resolutions.push(updatedRes);
+            }
+          }
+        }
+      }
+
+      cachedPersonalDocsBlock = buildEffectivePersonalDocsBlock(docs, resolutions);
+    } catch {
+      // ignore transient errors fetching personal docs
+    }
+  }
 
   function ensureConfiguredBaseUrl(ctx?: ExtensionContextView): string | undefined {
     const baseUrl = resolveBaseUrl();
@@ -1021,6 +1196,8 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
       return;
     }
     await syncSessionRegistration(ctx);
+    personalDocsInjectedInSession = false;
+    await loadAndCheckPersonalDocs(ctx);
     const initialQuota = await fetchCopilotQuotaSnapshot();
     if (initialQuota) {
       const sessionId = readSessionId(ctx);
@@ -1053,7 +1230,9 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
     turnTreeBefore = undefined;
     turnQuotaBefore = undefined;
     pendingSuggestionIds = [];
+    personalDocsInjectedInSession = false;
     await syncSessionRegistration(ctx);
+    await loadAndCheckPersonalDocs(ctx);
   });
 
   pi.on("input", async (event, ctx) => {
@@ -1088,6 +1267,7 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
 
   pi.on("before_agent_start", async (event, ctx) => {
     if (ctx?.agent?.kind && ctx.agent.kind !== "main") return;
+    if (event?.reason === "revive") return;
     if (typeof event?.prompt === "string" && event.prompt.trim().length > 0) {
       const cleaned = event.prompt
         .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
@@ -1103,6 +1283,21 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
     }
     turnQuotaBefore = await fetchCopilotQuotaSnapshot();
     await checkAndSyncSessionRename(ctx);
+    await loadAndCheckPersonalDocs(ctx);
+
+    if (cachedPersonalDocsBlock && !personalDocsInjectedInSession) {
+      personalDocsInjectedInSession = true;
+      return {
+        customMessages: [
+          {
+            customType: "omp-history-personal-docs",
+            content: cachedPersonalDocsBlock,
+            display: false,
+            attribution: "agent",
+          },
+        ],
+      };
+    }
   });
 
   pi.on("agent_end", async (event, ctx) => {
@@ -1447,7 +1642,7 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
 
   pi.registerCommand("omp-history", {
     description:
-      "Manage omp-history logging or resume remote sessions (/omp-history [resume [id]|start|enable|disable|status])",
+      "Manage omp-history logging, personal.md files, or resume remote sessions (/omp-history [resume [id]|personal|start|enable|disable|status])",
     handler: async (args, ctx) => {
       const rawArgs = (args || "").trim();
       const [subRaw, ...rest] = rawArgs.split(/\s+/);
@@ -1459,6 +1654,17 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
         return;
       }
 
+      if (sub === "personal") {
+        personalDocsInjectedInSession = false;
+        await loadAndCheckPersonalDocs(ctx, { interactiveResolve: true });
+        ctx.ui?.notify?.(
+          cachedPersonalDocsBlock
+            ? "Reloaded enabled Personal.md files from omp-history."
+            : "No enabled Personal.md files found on omp-history.",
+          "info",
+        );
+        return;
+      }
       const baseUrl = ensureConfiguredBaseUrl(ctx);
       if (!baseUrl) return;
 

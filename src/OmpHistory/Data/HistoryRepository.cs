@@ -98,8 +98,31 @@ public sealed class HistoryRepository
 
             CREATE INDEX IF NOT EXISTS idx_suggestions_repo ON suggestions(repo);
             CREATE INDEX IF NOT EXISTS idx_suggestions_conversation_id ON suggestions(conversation_id);
+
+            CREATE TABLE IF NOT EXISTS personal_docs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                content TEXT NOT NULL,
+                is_enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS personal_doc_resolutions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                doc_id INTEGER NOT NULL,
+                repo TEXT NOT NULL DEFAULT '',
+                personal_statement TEXT NOT NULL,
+                agents_statement TEXT NOT NULL DEFAULT '',
+                winner TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (doc_id) REFERENCES personal_docs(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_personal_doc_resolutions_doc_id ON personal_doc_resolutions(doc_id);
             """;
         cmd.ExecuteNonQuery();
+        SeedBaselinePersonalDoc(conn);
 
         try
         {
@@ -1053,6 +1076,295 @@ public sealed class HistoryRepository
         reader.GetString(10),
         reader.GetString(11),
         reader.GetString(12));
+
+    private static void SeedBaselinePersonalDoc(SqliteConnection conn)
+    {
+        using var countCmd = conn.CreateCommand();
+        countCmd.CommandText = "SELECT COUNT(1) FROM personal_docs;";
+        var count = (long)(countCmd.ExecuteScalar() ?? 0L);
+        if (count > 0)
+        {
+            using var renameCmd = conn.CreateCommand();
+            renameCmd.CommandText = """
+                UPDATE personal_docs
+                SET name = 'Grooming.md'
+                WHERE id = 1 AND name = 'Personal.md'
+                  AND NOT EXISTS (SELECT 1 FROM personal_docs WHERE name = 'Grooming.md');
+                """;
+            renameCmd.ExecuteNonQuery();
+            return;
+        }
+
+        const string baselinePersonalMd = """
+            # Grooming
+
+            Key domain and architectural principles for `ross-online-payments` to apply when grooming and designing stories:
+
+            ## 1. Multi-Consumer API Design
+            - `core-payments` is not built only for the current single consumer (`sales-payments` / `sales-payments-ui`).
+            - Future consumers may integrate with `core-payments` and have broader requirements. Contracts and returned data should be designed with multiple consumers in mind rather than hardcoding only what the current UI happens to render today.
+
+            ## 2. `AdditionalInformation` is a Normalized, PSP-Agnostic Record
+            - `AdditionalInformation` (`apps/core-payments/common/AdditionalInformation.cs`) is a PSP-agnostic structure for returning payment metadata to consumers (via `GET /payments` and outbound webhook notifications).
+            - Different PSPs use different vocabulary/field names for the same payment concepts (e.g., Adyen `cardSummary` vs. EveryPay `cc_details.last_four_digits`). Each PSP handler maps its provider-specific fields into our own canonical vocabulary on `AdditionalInformation` (such as `PaymentMethod`, `PaymentType`, `CardDetails`, `BankDetails`, etc.).
+            - Consumers (such as the Frontend) inspect `paymentMethod` and `paymentType` to determine which canonical properties on `AdditionalInformation` are relevant to read and display after a payment is authorized or settled.
+
+            ## 3. Redirect Flow (`/redirects` Endpoint)
+            - When the PSP redirects to our system (`/<retailUnit>/redirects/<provider>`), the BE `/redirects` endpoint:
+              1. Looks at the incoming PSP data, determines what to do, and remaps PSP-specific properties into our canonical domain model (`merchantReference`, `paymentReference`, `AdditionalInformation`, etc.).
+              2. Updates the payment record in the database if needed.
+              3. If it is a FE redirect, sends a Redirect `action` to the BFF so it can redirect the FE to the page that the PSP has sent (rather than returning a raw `302`).
+
+            ## 4. Story Separation & Configuration
+            - Keep `appsettings` configuration changes inside the story that requires them (e.g., adding a payment method to `appsettings.*.json` as part of the payment-methods story) so stories remain independently testable without every story depending on a separate config story.
+            - Only split configuration into a dedicated story when it requires infrastructure or **Key Vault** secret changes.
+
+            ## 5. "How to Test" Section in Stories
+            - The **How to Test** section is written for **QA**, not developers.
+            - Never include `dotnet test` or unit-test commands in **How to Test** (developers always run all tests before opening a PR, and CI blocks PRs if any test fails). Describe functional/API/environment verification steps that QA can execute.
+
+            ## 6. Frontend (FE) Stories
+            - Any FE stories we create must have status **"To be groomed"** and be assigned to **Patricio Vergara** (`accountId: 634fc63f928dc277b9030092`) unless told otherwise.
+            - Keep FE stories thin and high-level—only describe what is needed to match the BE contract/changes. Never reference specific frontend files, components, or implementation details (those are decided by the FE lead, Patricio).
+            """;
+
+        var now = DateTime.UtcNow.ToString("O");
+        using var insertCmd = conn.CreateCommand();
+        insertCmd.CommandText = """
+            INSERT INTO personal_docs (name, content, is_enabled, created_at, updated_at)
+            VALUES ('Grooming.md', $content, 1, $now, $now);
+            """;
+        insertCmd.Parameters.AddWithValue("$content", baselinePersonalMd.Replace("\r\n", "\n"));
+        insertCmd.Parameters.AddWithValue("$now", now);
+        insertCmd.ExecuteNonQuery();
+    }
+
+    public static string NormalizePersonalDocName(string? rawName)
+    {
+        var trimmed = (rawName ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            trimmed = "Untitled.md";
+        }
+        if (!trimmed.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed += ".md";
+        }
+        return trimmed;
+    }
+
+    public IReadOnlyList<PersonalDocRecord> GetPersonalDocs(bool enabledOnly = false)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = enabledOnly
+            ? """
+              SELECT id, name, content, is_enabled, created_at, updated_at
+              FROM personal_docs
+              WHERE is_enabled = 1
+              ORDER BY id ASC;
+              """
+            : """
+              SELECT id, name, content, is_enabled, created_at, updated_at
+              FROM personal_docs
+              ORDER BY id ASC;
+              """;
+
+        var list = new List<PersonalDocRecord>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(ReadPersonalDocRecord(reader));
+        }
+        return list;
+    }
+
+    public PersonalDocRecord? GetPersonalDoc(long id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, name, content, is_enabled, created_at, updated_at
+            FROM personal_docs
+            WHERE id = $id
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? ReadPersonalDocRecord(reader) : null;
+    }
+
+    public PersonalDocRecord CreatePersonalDoc(CreatePersonalDocRequest req)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        var normalizedName = NormalizePersonalDocName(req.Name);
+        var content = req.Content ?? $"# {Path.GetFileNameWithoutExtension(normalizedName)}\n\n";
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO personal_docs (name, content, is_enabled, created_at, updated_at)
+            VALUES ($name, $content, $isEnabled, $now, $now);
+            SELECT last_insert_rowid();
+            """;
+        cmd.Parameters.AddWithValue("$name", normalizedName);
+        cmd.Parameters.AddWithValue("$content", content);
+        cmd.Parameters.AddWithValue("$isEnabled", req.IsEnabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("$now", now);
+
+        var id = (long)cmd.ExecuteScalar()!;
+        _notifier.NotifyChanged();
+
+        return new PersonalDocRecord(id, normalizedName, content, req.IsEnabled, now, now);
+    }
+
+    public PersonalDocRecord? UpdatePersonalDoc(long id, UpdatePersonalDocRequest req)
+    {
+        var existing = GetPersonalDoc(id);
+        if (existing is null)
+        {
+            return null;
+        }
+
+        var now = DateTime.UtcNow.ToString("O");
+        var newName = req.Name is not null ? NormalizePersonalDocName(req.Name) : existing.Name;
+        var newContent = req.Content ?? existing.Content;
+        var newEnabled = req.IsEnabled ?? existing.IsEnabled;
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE personal_docs
+            SET name = $name, content = $content, is_enabled = $isEnabled, updated_at = $now
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$name", newName);
+        cmd.Parameters.AddWithValue("$content", newContent);
+        cmd.Parameters.AddWithValue("$isEnabled", newEnabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("$now", now);
+        cmd.ExecuteNonQuery();
+
+        _notifier.NotifyChanged();
+        return new PersonalDocRecord(id, newName, newContent, newEnabled, existing.CreatedAt, now);
+    }
+
+    public bool DeletePersonalDoc(long id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM personal_docs WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        var rows = cmd.ExecuteNonQuery();
+        if (rows > 0)
+        {
+            _notifier.NotifyChanged();
+            return true;
+        }
+        return false;
+    }
+
+    public IReadOnlyList<PersonalDocResolutionRecord> GetPersonalDocResolutions(string? repo = null)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        if (!string.IsNullOrWhiteSpace(repo))
+        {
+            cmd.CommandText = """
+                SELECT id, doc_id, repo, personal_statement, agents_statement, winner, updated_at
+                FROM personal_doc_resolutions
+                WHERE repo = $repo OR repo = ''
+                ORDER BY id DESC;
+                """;
+            cmd.Parameters.AddWithValue("$repo", repo.Trim());
+        }
+        else
+        {
+            cmd.CommandText = """
+                SELECT id, doc_id, repo, personal_statement, agents_statement, winner, updated_at
+                FROM personal_doc_resolutions
+                ORDER BY id DESC;
+                """;
+        }
+
+        var list = new List<PersonalDocResolutionRecord>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new PersonalDocResolutionRecord(
+                reader.GetInt64(0),
+                reader.GetInt64(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetString(5),
+                reader.GetString(6)));
+        }
+        return list;
+    }
+
+    public PersonalDocResolutionRecord SavePersonalDocResolution(SavePersonalDocResolutionRequest req)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        var repo = req.Repo?.Trim() ?? string.Empty;
+        var pStmt = req.PersonalStatement.Trim();
+        var aStmt = req.AgentsStatement?.Trim() ?? string.Empty;
+        var winner = string.Equals(req.Winner, "agents", StringComparison.OrdinalIgnoreCase) ? "agents" : "personal";
+
+        using var conn = OpenConnection();
+        using var delCmd = conn.CreateCommand();
+        delCmd.CommandText = """
+            DELETE FROM personal_doc_resolutions
+            WHERE doc_id = $docId
+              AND personal_statement = $pStmt
+              AND (agents_statement = $aStmt OR $aStmt = '');
+            """;
+        delCmd.Parameters.AddWithValue("$docId", req.DocId);
+        delCmd.Parameters.AddWithValue("$pStmt", pStmt);
+        delCmd.Parameters.AddWithValue("$aStmt", aStmt);
+        delCmd.ExecuteNonQuery();
+
+        using var insCmd = conn.CreateCommand();
+        insCmd.CommandText = """
+            INSERT INTO personal_doc_resolutions (doc_id, repo, personal_statement, agents_statement, winner, updated_at)
+            VALUES ($docId, $repo, $pStmt, $aStmt, $winner, $now);
+            SELECT last_insert_rowid();
+            """;
+        insCmd.Parameters.AddWithValue("$docId", req.DocId);
+        insCmd.Parameters.AddWithValue("$repo", repo);
+        insCmd.Parameters.AddWithValue("$pStmt", pStmt);
+        insCmd.Parameters.AddWithValue("$aStmt", aStmt);
+        insCmd.Parameters.AddWithValue("$winner", winner);
+        insCmd.Parameters.AddWithValue("$now", now);
+
+        var id = (long)insCmd.ExecuteScalar()!;
+        _notifier.NotifyChanged();
+
+        return new PersonalDocResolutionRecord(id, req.DocId, repo, pStmt, aStmt, winner, now);
+    }
+
+    public bool DeletePersonalDocResolution(long id)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM personal_doc_resolutions WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        var rows = cmd.ExecuteNonQuery();
+        if (rows > 0)
+        {
+            _notifier.NotifyChanged();
+            return true;
+        }
+        return false;
+    }
+
+    private static PersonalDocRecord ReadPersonalDocRecord(SqliteDataReader reader) => new(
+        reader.GetInt64(0),
+        reader.GetString(1),
+        reader.GetString(2),
+        reader.GetInt64(3) != 0,
+        reader.GetString(4),
+        reader.GetString(5));
 
     private static string FirstLinePreview(string text, int maxLen)
     {

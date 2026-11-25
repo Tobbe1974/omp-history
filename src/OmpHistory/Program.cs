@@ -383,6 +383,66 @@ api.MapGet("/repos/{repoName}/git/diff", (
     GitCompareService gitService) =>
     Results.Ok(gitService.GetDiff(repoName, mode ?? "working", baseRef, targetRef, fileFilter, repoPath)));
 
+api.MapGet("/personal-docs", (bool? enabledOnly, string? repo, string? repoPath, HistoryRepository repoDb) =>
+{
+    var docs = repoDb.GetPersonalDocs(enabledOnly ?? false);
+    var resolutions = repoDb.GetPersonalDocResolutions(repo);
+    var resolvedRepoPath = repoPath;
+    if (string.IsNullOrWhiteSpace(resolvedRepoPath) && !string.IsNullOrWhiteSpace(repo))
+    {
+        resolvedRepoPath = repoDb.GetRepoPath(repo);
+    }
+    var agentsFiles = ContradictionDetector.LoadAgentsMdFiles(resolvedRepoPath);
+    var contradictions = ContradictionDetector.DetectContradictions(docs, agentsFiles, resolutions);
+    return Results.Ok(new { docs, resolutions, contradictions });
+});
+
+api.MapPost("/personal-docs", (CreatePersonalDocRequest req, HistoryRepository repoDb) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Name))
+    {
+        return Results.BadRequest(new { error = "name is required" });
+    }
+    try
+    {
+        var created = repoDb.CreatePersonalDoc(req);
+        return Results.Created($"/api/personal-docs/{created.Id}", created);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapPut("/personal-docs/{id:long}", (long id, UpdatePersonalDocRequest req, HistoryRepository repoDb) =>
+{
+    try
+    {
+        var updated = repoDb.UpdatePersonalDoc(id, req);
+        return updated is not null ? Results.Ok(updated) : Results.NotFound(new { error = "doc not found" });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+api.MapDelete("/personal-docs/{id:long}", (long id, HistoryRepository repoDb) =>
+    repoDb.DeletePersonalDoc(id) ? Results.NoContent() : Results.NotFound());
+
+api.MapPost("/personal-docs/resolutions", (SavePersonalDocResolutionRequest req, HistoryRepository repoDb) =>
+{
+    if (string.IsNullOrWhiteSpace(req.PersonalStatement))
+    {
+        return Results.BadRequest(new { error = "personalStatement is required" });
+    }
+    var saved = repoDb.SavePersonalDocResolution(req);
+    return Results.Ok(saved);
+});
+
+api.MapDelete("/personal-docs/resolutions/{id:long}", (long id, HistoryRepository repoDb) =>
+    repoDb.DeletePersonalDocResolution(id) ? Results.NoContent() : Results.NotFound());
+
 app.MapStaticAssets();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

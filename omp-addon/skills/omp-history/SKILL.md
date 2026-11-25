@@ -43,6 +43,11 @@ alwaysApply: true
      - `agentContext`: dense, model-optimized technical payload (exact file paths, symbol names, root cause, invariants, edge cases, and verification steps) so a future agent can review and propose a fix when the user clicks **Change suggestion** in the UI.
      - `filePaths` / `severity` (`bug`, `refactor`, `perf`, `dead-code`, `security`, `cleanup`): optional metadata.
 
+
+7. **Personal Context Markdown Files (`Personal.md` & `/personal-md`)**:
+   - On startup (`session_start`, `session_switch`, `before_agent_start`), `omp-history` loads all **enabled** `.md` documents from `GET /api/personal-docs?enabledOnly=true&repo=<repo>&repoPath=<path>` and injects them on top of `AGENTS.md`.
+   - Automatically checks statements in enabled personal `.md` files against `AGENTS.md` and warns if any contradiction is detected (`In omp-history <FileName> this "..." contradicts "..." within AGENTS.md`).
+   - Statements can be disregarded or chosen as winners in the `omp-history` web UI (`/personal-md`, accessible via the **Personal.md** button next to **Settings** in the bottom-left corner) or via `/omp-history personal`.
 ## Output Formatting Rules (No Nested Markdown Fences)
 
 - All assistant replies logged to `omp-history` are **already rendered as Markdown**.
@@ -68,3 +73,12 @@ alwaysApply: true
   - Body: `{ "repo": "<repo>", "repoPath": "<path>", "sessionId": "<id>", "title": "<title>", "humanSummary": "<markdown>", "agentContext": "<model-context>", "filePaths": "<paths>", "severity": "<tag>" }`
 - `POST /api/suggestions/{id}/change`
 - `DELETE /api/suggestions/{id}`
+- `GET /api/personal-docs?enabledOnly=true&repo=<repo>&repoPath=<path>`
+- `POST /api/personal-docs`
+  - Body: `{ "name": "<File.md>", "content": "<markdown>", "isEnabled": true }`
+- `PUT /api/personal-docs/{id}`
+  - Body: `{ "name": "<File.md>", "content": "<markdown>", "isEnabled": true }`
+- `DELETE /api/personal-docs/{id}`
+- `POST /api/personal-docs/resolutions`
+  - Body: `{ "docId": 1, "repo": "<repo>", "personalStatement": "<stmt>", "agentsStatement": "<stmt>", "winner": "personal|agents" }`
+- `DELETE /api/personal-docs/resolutions/{id}`

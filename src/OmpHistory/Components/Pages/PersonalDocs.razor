@@ -1,0 +1,488 @@
+@page "/personal-md"
+@rendermode InteractiveServer
+@inject HistoryRepository Repository
+@inject NavigationManager Nav
+
+<PageTitle>Personal MDs — OMP History</PageTitle>
+
+<div class="history-app personal-md-app">
+    <header class="history-header">
+        <div class="brand">
+            <a href="" class="personal-back-link" title="Back to OMP History">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M10 3.5L5.5 8L10 12.5" />
+                </svg>
+                <span>History</span>
+            </a>
+            <span class="brand-dot"></span>
+            <span class="brand-title">Personal MDs</span>
+        </div>
+
+        <div class="repo-selector">
+            <span class="repo-label">MD FILES</span>
+            <div class="repo-pills" role="tablist" aria-label="Personal Markdown Files">
+                @foreach (var doc in _docs)
+                {
+                    var isSelected = _selectedDocId == doc.Id;
+                    <button type="button"
+                            class="repo-pill personal-doc-pill @(isSelected ? "active" : "") @(doc.IsEnabled ? "" : "doc-disabled")"
+                            title="@(doc.IsEnabled ? $"{doc.Name} (Enabled — loaded on OMP startup)" : $"{doc.Name} (Disabled — not loaded on startup)")"
+                            @onclick="() => SelectDoc(doc.Id)">
+                        <span class="doc-status-dot @(doc.IsEnabled ? "enabled" : "disabled")"></span>
+                        <span class="repo-name">@doc.Name</span>
+                    </button>
+                }
+
+                @if (_isCreatingDoc)
+                {
+                    <div class="new-doc-inline-form">
+                        <input type="text"
+                               class="new-doc-input"
+                               placeholder="Filename.md"
+                               @bind="_newDocName"
+                               @bind:event="oninput"
+                               @onkeydown="HandleNewDocKeyDown" />
+                        <button type="button"
+                                class="new-doc-confirm-btn"
+                                title="Create file"
+                                @onclick="ConfirmCreateDoc">
+                            Create
+                        </button>
+                        <button type="button"
+                                class="new-doc-cancel-btn"
+                                title="Cancel"
+                                @onclick="CancelCreateDoc">
+                            ×
+                        </button>
+                    </div>
+                }
+                else
+                {
+                    <button type="button"
+                            class="repo-pill add-doc-pill-btn"
+                            title="Add new .md file"
+                            aria-label="Add new markdown file"
+                            @onclick="StartCreateDoc">
+                        <span>+</span>
+                    </button>
+                }
+            </div>
+        </div>
+
+        <div class="header-actions">
+            @if (_repos.Count > 0)
+            {
+                <div class="personal-repo-context">
+                    <span class="repo-label">CHECK AGENTS.MD against</span>
+                    <select class="git-ref-select personal-repo-select"
+                            value="@_selectedRepo"
+                            @onchange="OnRepoChanged">
+                        @foreach (var r in _repos)
+                        {
+                            <option value="@r.Repo">@r.Repo</option>
+                        }
+                    </select>
+                </div>
+            }
+
+            <button type="button"
+                    class="pin-panes-btn @(_showContradictionsPanel ? "active" : "") @(UnresolvedContradictions.Count > 0 ? "has-warning" : "")"
+                    title="Show or hide contradictory statements between enabled MDs and AGENTS.md"
+                    @onclick="ToggleContradictionsPanel">
+                <span class="personal-warning-icon">⚠</span>
+                <span>Contradictions (@AllContradictions.Count)</span>
+            </button>
+        </div>
+    </header>
+
+    <div class="personal-md-workspace">
+        @if (SelectedDoc is null)
+        {
+            <div class="empty-detail">
+                <div class="empty-detail-title">No Markdown file selected</div>
+                <div class="empty-detail-sub">Select a file tab in the top bar or click <strong>+</strong> to create one.</div>
+            </div>
+        }
+        else
+        {
+            <main class="pane detail-pane personal-editor-pane">
+                <div class="pane-header personal-editor-header">
+                    <div class="personal-doc-header-left">
+                        <span class="personal-doc-filename">@SelectedDoc.Name</span>
+                        <span class="personal-doc-state-badge @(SelectedDoc.IsEnabled ? "enabled" : "disabled")">
+                            @(SelectedDoc.IsEnabled ? "ENABLED (Loaded on Startup)" : "DISABLED (Read-Only)")
+                        </span>
+                        @if (_isDirty)
+                        {
+                            <span class="personal-unsaved-badge">Unsaved changes</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(_statusMessage))
+                        {
+                            <span class="feedback-status-pill">@_statusMessage</span>
+                        }
+                    </div>
+
+                    <div class="personal-doc-header-actions">
+                        <label class="personal-enable-toggle" title="When disabled, the file is not loaded on OMP startup and the editor becomes read-only">
+                            <input type="checkbox"
+                                   checked="@SelectedDoc.IsEnabled"
+                                   @onchange="OnToggleDocEnabled" />
+                            <span>@(SelectedDoc.IsEnabled ? "Enabled" : "Disabled (Disable Editing)")</span>
+                        </label>
+
+                        <button type="button"
+                                class="response-action-btn @(_showPreview ? "active" : "")"
+                                @onclick="TogglePreview">
+                            <span>@(_showPreview ? "Hide Preview" : "Preview Markdown")</span>
+                        </button>
+
+                        <button type="button"
+                                class="word-comment-btn word-comment-btn-post"
+                                disabled="@(!SelectedDoc.IsEnabled || !_isDirty)"
+                                title="@(SelectedDoc.IsEnabled ? "Save Markdown changes to database" : "Enable file to edit and save")"
+                                @onclick="SaveCurrentDoc">
+                            <span>Save</span>
+                        </button>
+
+                        @if (!string.Equals(SelectedDoc.Name, "Grooming.md", StringComparison.OrdinalIgnoreCase))
+                        {
+                            <button type="button"
+                                    class="response-action-btn personal-delete-btn"
+                                    title="Delete this markdown file"
+                                    @onclick="DeleteCurrentDoc">
+                                <span>Delete</span>
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                @if (_showContradictionsPanel)
+                {
+                    <div class="personal-contradictions-banner">
+                        <div class="personal-contradictions-title-row">
+                            <span class="personal-warning-icon">⚠</span>
+                            <strong>Contradictions vs. AGENTS.md (@UnresolvedContradictions.Count unresolved, @AllContradictions.Count total)</strong>
+                            <span class="personal-contradictions-sub">Choose which statement wins to disregard the conflicting rule when OMP starts.</span>
+                        </div>
+                        @if (AllContradictions.Count == 0)
+                        {
+                            <div class="empty-state">No contradictory statements detected between enabled Personal MDs and AGENTS.md@(string.IsNullOrWhiteSpace(_selectedRepo) ? "" : $" ({_selectedRepo})").</div>
+                        }
+                        else
+                        {
+                            <div class="personal-contradictions-list">
+                                @foreach (var c in AllContradictions)
+                                {
+                                    var isPersonalWinner = string.Equals(c.Winner, "personal", StringComparison.OrdinalIgnoreCase);
+                                    var isAgentsWinner = string.Equals(c.Winner, "agents", StringComparison.OrdinalIgnoreCase);
+                                    <div class="personal-contradiction-card @(string.IsNullOrEmpty(c.Winner) ? "unresolved" : "resolved")">
+                                        <div class="personal-contradiction-warning">
+                                            @c.WarningMessage
+                                        </div>
+                                        <div class="personal-contradiction-statements">
+                                            <div class="contradiction-stmt-box @(isPersonalWinner ? "stmt-winner" : (isAgentsWinner ? "stmt-disregarded" : ""))">
+                                                <div class="contradiction-stmt-header">
+                                                    <span><strong>@c.DocName</strong></span>
+                                                    @if (isPersonalWinner)
+                                                    {
+                                                        <span class="stmt-winner-badge">WINS</span>
+                                                    }
+                                                    else if (isAgentsWinner)
+                                                    {
+                                                        <span class="stmt-disregarded-badge">DISREGARDED</span>
+                                                    }
+                                                </div>
+                                                <div class="contradiction-stmt-text">"@c.PersonalStatement"</div>
+                                            </div>
+                                            <div class="contradiction-stmt-box @(isAgentsWinner ? "stmt-winner" : (isPersonalWinner ? "stmt-disregarded" : ""))">
+                                                <div class="contradiction-stmt-header">
+                                                    <span><strong>@c.AgentsSource</strong></span>
+                                                    @if (isAgentsWinner)
+                                                    {
+                                                        <span class="stmt-winner-badge">WINS</span>
+                                                    }
+                                                    else if (isPersonalWinner)
+                                                    {
+                                                        <span class="stmt-disregarded-badge">DISREGARDED</span>
+                                                    }
+                                                </div>
+                                                <div class="contradiction-stmt-text">"@c.AgentsStatement"</div>
+                                            </div>
+                                        </div>
+                                        <div class="personal-contradiction-actions">
+                                            <button type="button"
+                                                    class="response-action-btn @(isPersonalWinner ? "active" : "")"
+                                                    @onclick='() => ResolveContradiction(c, "personal")'>
+                                                <span>@c.DocName Wins (Disregard AGENTS.md)</span>
+                                            </button>
+                                            <button type="button"
+                                                    class="response-action-btn @(isAgentsWinner ? "active" : "")"
+                                                    @onclick='() => ResolveContradiction(c, "agents")'>
+                                                <span>AGENTS.md Wins (Disregard @c.DocName)</span>
+                                            </button>
+                                            @if (c.ResolutionId.HasValue)
+                                            {
+                                                <button type="button"
+                                                        class="response-action-btn"
+                                                        @onclick="() => ClearResolution(c.ResolutionId.Value)">
+                                                    <span>Reset Choice</span>
+                                                </button>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                <div class="personal-editor-body @(_showPreview ? "split-preview" : "")">
+                    <div class="personal-editor-column">
+                        @if (!SelectedDoc.IsEnabled)
+                        {
+                            <div class="personal-readonly-notice">
+                                This file is currently <strong>disabled</strong>. It will not be loaded on OMP startup, and editing is locked (read-only). Enable the file in the top bar to edit.
+                            </div>
+                        }
+                        <textarea class="personal-md-textarea @(SelectedDoc.IsEnabled ? "" : "readonly-locked")"
+                                  readonly="@(!SelectedDoc.IsEnabled)"
+                                  placeholder="Write personal agent instructions in Markdown..."
+                                  value="@_editorContent"
+                                  @oninput="OnEditorInput"></textarea>
+                    </div>
+
+                    @if (_showPreview)
+                    {
+                        <div class="personal-preview-column">
+                            <div class="section-label">
+                                <span>MARKDOWN PREVIEW (@SelectedDoc.Name)</span>
+                            </div>
+                            <div class="response-box markdown-body">
+                                @((MarkupString)RenderMarkdown(_editorContent))
+                            </div>
+                        </div>
+                    }
+                </div>
+            </main>
+        }
+    </div>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "repo")]
+    public string? QueryRepo { get; set; }
+
+    private IReadOnlyList<RepoSummary> _repos = [];
+    private string? _selectedRepo;
+    private IReadOnlyList<PersonalDocRecord> _docs = [];
+    private long? _selectedDocId;
+    private string _editorContent = string.Empty;
+    private bool _isDirty;
+    private bool _showPreview;
+    private bool _showContradictionsPanel;
+    private string? _statusMessage;
+
+    private bool _isCreatingDoc;
+    private string _newDocName = string.Empty;
+
+    private IReadOnlyList<PersonalDocResolutionRecord> _resolutions = [];
+    private IReadOnlyList<ContradictionItem> _contradictions = [];
+
+    private PersonalDocRecord? SelectedDoc =>
+        _docs.FirstOrDefault(d => d.Id == _selectedDocId);
+
+    private IReadOnlyList<ContradictionItem> AllContradictions => _contradictions;
+    private IReadOnlyList<ContradictionItem> UnresolvedContradictions =>
+        _contradictions.Where(c => string.IsNullOrEmpty(c.Winner)).ToList();
+    private IReadOnlyList<ContradictionItem> ResolvedContradictions =>
+        _contradictions.Where(c => !string.IsNullOrEmpty(c.Winner)).ToList();
+
+    protected override void OnInitialized()
+    {
+        _repos = Repository.GetRepos();
+        _selectedRepo = !string.IsNullOrWhiteSpace(QueryRepo)
+            ? QueryRepo
+            : _repos.FirstOrDefault()?.Repo;
+
+        ReloadDocs();
+    }
+
+    private void ReloadDocs()
+    {
+        _docs = Repository.GetPersonalDocs(enabledOnly: false);
+        if (_docs.Count > 0 && (_selectedDocId is null || !_docs.Any(d => d.Id == _selectedDocId)))
+        {
+            var first = _docs[0];
+            _selectedDocId = first.Id;
+            _editorContent = first.Content;
+            _isDirty = false;
+        }
+        else if (SelectedDoc is not null && !_isDirty)
+        {
+            _editorContent = SelectedDoc.Content;
+        }
+
+        RecomputeContradictions();
+    }
+
+    private void RecomputeContradictions()
+    {
+        _resolutions = Repository.GetPersonalDocResolutions(_selectedRepo);
+        var repoPath = !string.IsNullOrWhiteSpace(_selectedRepo)
+            ? Repository.GetRepoPath(_selectedRepo)
+            : null;
+        var agentsFiles = ContradictionDetector.LoadAgentsMdFiles(repoPath);
+
+        // Reflect current unsaved editor buffer for the selected doc when previewing contradictions
+        var docsForCheck = _docs.Select(d =>
+            d.Id == _selectedDocId ? d with { Content = _editorContent } : d).ToList();
+
+        _contradictions = ContradictionDetector.DetectContradictions(docsForCheck, agentsFiles, _resolutions);
+    }
+
+    private void SelectDoc(long docId)
+    {
+        if (_selectedDocId == docId) return;
+        _selectedDocId = docId;
+        var doc = SelectedDoc;
+        _editorContent = doc?.Content ?? string.Empty;
+        _isDirty = false;
+        _statusMessage = null;
+        RecomputeContradictions();
+    }
+
+    private void OnEditorInput(ChangeEventArgs e)
+    {
+        if (SelectedDoc is null || !SelectedDoc.IsEnabled)
+        {
+            return;
+        }
+        _editorContent = e.Value?.ToString() ?? string.Empty;
+        _isDirty = !string.Equals(_editorContent, SelectedDoc.Content, StringComparison.Ordinal);
+        _statusMessage = null;
+        RecomputeContradictions();
+    }
+
+    private void SaveCurrentDoc()
+    {
+        if (SelectedDoc is null || !SelectedDoc.IsEnabled)
+        {
+            return;
+        }
+        Repository.UpdatePersonalDoc(SelectedDoc.Id, new UpdatePersonalDocRequest(Content: _editorContent));
+        _isDirty = false;
+        _statusMessage = $"Saved {SelectedDoc.Name}";
+        ReloadDocs();
+    }
+
+    private void OnToggleDocEnabled(ChangeEventArgs e)
+    {
+        if (SelectedDoc is null) return;
+        var newEnabled = e.Value is bool b && b;
+        // Persist any pending edits when disabling so nothing is lost
+        var contentToSave = _isDirty ? _editorContent : SelectedDoc.Content;
+        Repository.UpdatePersonalDoc(
+            SelectedDoc.Id,
+            new UpdatePersonalDocRequest(Content: contentToSave, IsEnabled: newEnabled));
+        _isDirty = false;
+        _statusMessage = newEnabled
+            ? $"{SelectedDoc.Name} enabled (editable & loaded on startup)"
+            : $"{SelectedDoc.Name} disabled (read-only & skipped on startup)";
+        ReloadDocs();
+    }
+
+    private void TogglePreview()
+    {
+        _showPreview = !_showPreview;
+    }
+
+    private void ToggleContradictionsPanel()
+    {
+        _showContradictionsPanel = !_showContradictionsPanel;
+    }
+
+    private void StartCreateDoc()
+    {
+        _isCreatingDoc = true;
+        _newDocName = string.Empty;
+        _statusMessage = null;
+    }
+
+    private void CancelCreateDoc()
+    {
+        _isCreatingDoc = false;
+        _newDocName = string.Empty;
+    }
+
+    private void HandleNewDocKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            ConfirmCreateDoc();
+        }
+        else if (e.Key == "Escape")
+        {
+            CancelCreateDoc();
+        }
+    }
+
+    private void ConfirmCreateDoc()
+    {
+        var name = HistoryRepository.NormalizePersonalDocName(_newDocName);
+        if (_docs.Any(d => string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            _statusMessage = $"File '{name}' already exists.";
+            return;
+        }
+
+        var created = Repository.CreatePersonalDoc(new CreatePersonalDocRequest(Name: name, IsEnabled: true));
+        _isCreatingDoc = false;
+        _newDocName = string.Empty;
+        _selectedDocId = created.Id;
+        _editorContent = created.Content;
+        _isDirty = false;
+        _statusMessage = $"Created {created.Name}";
+        ReloadDocs();
+    }
+
+    private void DeleteCurrentDoc()
+    {
+        if (SelectedDoc is null || string.Equals(SelectedDoc.Name, "Grooming.md", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        var deletedName = SelectedDoc.Name;
+        Repository.DeletePersonalDoc(SelectedDoc.Id);
+        _selectedDocId = null;
+        _isDirty = false;
+        _statusMessage = $"Deleted {deletedName}";
+        ReloadDocs();
+    }
+
+    private void OnRepoChanged(ChangeEventArgs e)
+    {
+        _selectedRepo = e.Value?.ToString();
+        RecomputeContradictions();
+    }
+
+    private void ResolveContradiction(ContradictionItem item, string winner)
+    {
+        Repository.SavePersonalDocResolution(new SavePersonalDocResolutionRequest(
+            DocId: item.DocId,
+            Repo: _selectedRepo,
+            PersonalStatement: item.PersonalStatement,
+            AgentsStatement: item.AgentsStatement,
+            Winner: winner));
+        _statusMessage = winner == "personal"
+            ? $"{item.DocName} statement wins over {item.AgentsSource}"
+            : $"{item.AgentsSource} statement wins over {item.DocName}";
+        RecomputeContradictions();
+    }
+
+    private void ClearResolution(long resolutionId)
+    {
+        Repository.DeletePersonalDocResolution(resolutionId);
+        _statusMessage = "Resolution reset.";
+        RecomputeContradictions();
+    }
+}

@@ -2252,3 +2252,400 @@ html, body {
     width: 340px;
     max-width: calc(100vw - 32px);
 }
+
+/* Personal.md footer button & dedicated PersonalDocs page */
+.sessions-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+}
+
+.personal-md-btn {
+    text-decoration: none;
+}
+
+.personal-back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+    margin-right: 6px;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.personal-back-link:hover {
+    color: var(--text-primary);
+    border-color: var(--accent-blue);
+    background-color: var(--bg-hover);
+}
+
+.personal-doc-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.personal-doc-pill.doc-disabled {
+    opacity: 0.6;
+}
+
+.doc-status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.doc-status-dot.enabled {
+    background-color: #3fb950;
+    box-shadow: 0 0 6px rgba(63, 185, 80, 0.55);
+}
+
+.doc-status-dot.disabled {
+    background-color: var(--text-muted);
+}
+
+.add-doc-pill-btn {
+    font-size: 15px;
+    font-weight: 700;
+    padding: 4px 11px;
+    color: var(--accent-blue);
+    border-style: dashed;
+}
+
+.new-doc-inline-form {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--accent-blue);
+    border-radius: 16px;
+    padding: 2px 8px;
+}
+
+.new-doc-input {
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    font-size: 12px;
+    width: 140px;
+    outline: none;
+}
+
+.new-doc-confirm-btn,
+.new-doc-cancel-btn {
+    background: transparent;
+    border: none;
+    color: var(--accent-blue);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 10px;
+}
+
+.new-doc-confirm-btn:hover {
+    background-color: rgba(88, 166, 255, 0.15);
+}
+
+.new-doc-cancel-btn {
+    color: var(--text-muted);
+    font-size: 14px;
+}
+
+.personal-repo-context {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.personal-repo-select {
+    min-width: 150px;
+}
+
+.personal-md-workspace {
+    flex: 1;
+    display: flex;
+    overflow: hidden;
+}
+
+.personal-editor-pane {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+.personal-editor-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    min-height: 44px;
+    padding: 8px 16px;
+}
+
+.personal-doc-header-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.personal-doc-filename {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-primary);
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+.personal-doc-state-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 10px;
+    letter-spacing: 0.4px;
+}
+
+.personal-doc-state-badge.enabled {
+    background-color: rgba(63, 185, 80, 0.16);
+    border: 1px solid rgba(63, 185, 80, 0.45);
+    color: #56d364;
+}
+
+.personal-doc-state-badge.disabled {
+    background-color: rgba(139, 148, 158, 0.16);
+    border: 1px solid rgba(139, 148, 158, 0.4);
+    color: var(--text-secondary);
+}
+
+.personal-unsaved-badge {
+    font-size: 11px;
+    color: #e3b341;
+    font-weight: 600;
+    text-transform: none;
+}
+
+.personal-doc-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.personal-enable-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    cursor: pointer;
+    text-transform: none;
+    letter-spacing: 0;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-surface);
+}
+
+.personal-delete-btn:hover {
+    border-color: #f85149;
+    color: #ff7b72;
+}
+
+.personal-editor-body {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 16px;
+    padding: 16px 20px;
+    min-height: 440px;
+    flex: 1;
+}
+
+.personal-editor-body.split-preview {
+    grid-template-columns: 1fr 1fr;
+}
+
+.personal-editor-column,
+.personal-preview-column {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 400px;
+}
+
+.personal-readonly-notice {
+    padding: 8px 12px;
+    border-radius: 6px;
+    background-color: rgba(210, 153, 34, 0.14);
+    border: 1px solid rgba(210, 153, 34, 0.4);
+    color: #e3b341;
+    font-size: 12.5px;
+}
+
+.personal-md-textarea {
+    flex: 1;
+    width: 100%;
+    min-height: 420px;
+    resize: vertical;
+    padding: 14px 16px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.55;
+    outline: none;
+}
+
+.personal-md-textarea:focus:not(.readonly-locked) {
+    border-color: var(--accent-blue);
+}
+
+.personal-md-textarea.readonly-locked {
+    background-color: rgba(13, 17, 23, 0.65);
+    color: var(--text-secondary);
+    border-style: dashed;
+    cursor: not-allowed;
+}
+
+.personal-contradictions-banner {
+    margin: 16px 20px 0;
+    padding: 14px 16px;
+    border-radius: 8px;
+    background-color: rgba(210, 153, 34, 0.1);
+    border: 1px solid rgba(210, 153, 34, 0.45);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.personal-contradictions-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: #e3b341;
+}
+
+.personal-contradictions-sub {
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+
+.personal-contradictions-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.personal-contradiction-card {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.personal-contradiction-card.unresolved {
+    border-left: 3px solid #e3b341;
+}
+
+.personal-contradiction-card.resolved {
+    border-left: 3px solid #3fb950;
+}
+
+.personal-contradiction-warning {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #f0c674;
+    font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
+}
+
+.personal-contradiction-statements {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+
+.contradiction-stmt-box {
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background-color: rgba(255, 255, 255, 0.02);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.contradiction-stmt-box.stmt-winner {
+    border-color: rgba(63, 185, 80, 0.55);
+    background-color: rgba(63, 185, 80, 0.08);
+}
+
+.contradiction-stmt-box.stmt-disregarded {
+    opacity: 0.55;
+    text-decoration: line-through;
+}
+
+.contradiction-stmt-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+}
+
+.contradiction-stmt-text {
+    font-size: 12.5px;
+    color: var(--text-primary);
+}
+
+.stmt-winner-badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 8px;
+    background-color: rgba(63, 185, 80, 0.2);
+    color: #56d364;
+}
+
+.stmt-disregarded-badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 8px;
+    background-color: rgba(248, 81, 73, 0.2);
+    color: #ff7b72;
+}
+
+.personal-contradiction-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.pin-panes-btn.has-warning {
+    border-color: rgba(210, 153, 34, 0.55);
+    color: #e3b341;
+}
+
+.pin-panes-btn.has-warning.active {
+    background-color: rgba(210, 153, 34, 0.18);
+    border-color: rgba(210, 153, 34, 0.7);
+}

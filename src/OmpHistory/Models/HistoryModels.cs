@@ -178,3 +178,48 @@ public sealed record GitDiffResult(
     int TotalDeletions,
     IReadOnlyList<GitFileChange> ChangedFiles,
     string? Error = null);
+
+public sealed record PersonalDocRecord(
+    long Id,
+    string Name,
+    string Content,
+    bool IsEnabled,
+    string CreatedAt,
+    string UpdatedAt);
+
+public sealed record CreatePersonalDocRequest(
+    string Name,
+    string? Content = null,
+    bool IsEnabled = true);
+
+public sealed record UpdatePersonalDocRequest(
+    string? Name = null,
+    string? Content = null,
+    bool? IsEnabled = null);
+
+public sealed record PersonalDocResolutionRecord(
+    long Id,
+    long DocId,
+    string Repo,
+    string PersonalStatement,
+    string AgentsStatement,
+    string Winner,
+    string UpdatedAt);
+
+public sealed record SavePersonalDocResolutionRequest(
+    long DocId,
+    string? Repo,
+    string PersonalStatement,
+    string? AgentsStatement,
+    string Winner);
+
+public sealed record ContradictionItem(
+    long DocId,
+    string DocName,
+    string PersonalStatement,
+    string AgentsStatement,
+    string AgentsSource,
+    string WarningMessage,
+    IReadOnlyList<string> SharedKeywords,
+    long? ResolutionId,
+    string? Winner);

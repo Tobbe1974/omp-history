@@ -198,42 +198,101 @@
                         <div class="prompt-box">@SelectedConversation.Prompt</div>
                     </section>
 
-                    <section class="detail-section response-section">
-                        <div class="section-label">
-                            <div class="section-label-left">
-                                <span>MODEL RESPONSE</span>
-                                @if (!string.IsNullOrWhiteSpace(SelectedConversation.Model))
-                                {
-                                    <span class="response-model-badge">@SelectedConversation.Model</span>
-                                }
-                                <span class="turn-credits-badge @(SelectedConversation.CreditsUsed.HasValue ? "" : "usage-na")"
-                                      title="@FormatUsageTooltip(SelectedConversation.CreditsUsed, SelectedConversation.CostUsd, SelectedConversation.TotalTokens, SelectedConversation.Model)">
-                                    Credits: @FormatCredits(SelectedConversation.CreditsUsed)
-                                    @if (SelectedConversation.TotalTokens.HasValue)
+                    @if (SelectedConversation.IsPending)
+                    {
+                        <section class="detail-section thoughts-section thoughts-live-section" @oncontextmenu:stopPropagation="true">
+                            <div class="section-label">
+                                <div class="section-label-left">
+                                    <span class="thoughts-live-dot"></span>
+                                    <span>THOUGHTS</span>
+                                    @if (!string.IsNullOrWhiteSpace(SelectedConversation.Model))
                                     {
-                                        <span> • @FormatTokens(SelectedConversation.TotalTokens.Value) tok</span>
+                                        <span class="response-model-badge">@SelectedConversation.Model</span>
                                     }
-                                </span>
-                                @if (SelectedConversation.SuggestionCount > 0)
-                                {
-                                    <button type="button"
-                                            class="turn-suggestion-link-pill"
-                                            title="View suggestion(s) recorded during this turn"
-                                            @onclick="() => JumpToConversationSuggestions(SelectedConversation.Id)">
-                                        💡 @SelectedConversation.SuggestionCount @(SelectedConversation.SuggestionCount == 1 ? "Suggestion" : "Suggestions")
-                                    </button>
-                                }
-                                <span class="response-context-hint">Select text &amp; right-click to comment</span>
+                                    <span class="thoughts-live-status">Thinking…</span>
+                                </div>
                             </div>
-                            @if (!string.IsNullOrEmpty(_feedbackStatusMessage))
-                            {
-                                <span class="feedback-status-pill">@_feedbackStatusMessage</span>
-                            }
-                        </div>
-                        <div class="markdown-body" @key="SelectedConversation.Id">
-                            @((MarkupString)GetCachedConversationHtml(SelectedConversation))
-                        </div>
-                    </section>
+                            <div class="markdown-body thoughts-markdown-body" @key="@($"thoughts-live-{SelectedConversation.Id}")">
+                                @if (!string.IsNullOrWhiteSpace(SelectedConversation.ThoughtsMd))
+                                {
+                                    @((MarkupString)GetCachedThoughtsHtml(SelectedConversation))
+                                }
+                                else
+                                {
+                                    <span class="thoughts-empty-hint">Waiting for agent thoughts…</span>
+                                }
+                            </div>
+                        </section>
+                    }
+                    else
+                    {
+                        <section class="detail-section response-section">
+                            <div class="section-label">
+                                <div class="section-label-left">
+                                    <span>MODEL RESPONSE</span>
+                                    @if (!string.IsNullOrWhiteSpace(SelectedConversation.Model))
+                                    {
+                                        <span class="response-model-badge">@SelectedConversation.Model</span>
+                                    }
+                                    <span class="turn-credits-badge @(SelectedConversation.CreditsUsed.HasValue ? "" : "usage-na")"
+                                          title="@FormatUsageTooltip(SelectedConversation.CreditsUsed, SelectedConversation.CostUsd, SelectedConversation.TotalTokens, SelectedConversation.Model)">
+                                        Credits: @FormatCredits(SelectedConversation.CreditsUsed)
+                                        @if (SelectedConversation.TotalTokens.HasValue)
+                                        {
+                                            <span> • @FormatTokens(SelectedConversation.TotalTokens.Value) tok</span>
+                                        }
+                                    </span>
+                                    @if (SelectedConversation.SuggestionCount > 0)
+                                    {
+                                        <button type="button"
+                                                class="turn-suggestion-link-pill"
+                                                title="View suggestion(s) recorded during this turn"
+                                                @onclick="() => JumpToConversationSuggestions(SelectedConversation.Id)">
+                                            💡 @SelectedConversation.SuggestionCount @(SelectedConversation.SuggestionCount == 1 ? "Suggestion" : "Suggestions")
+                                        </button>
+                                    }
+                                    <span class="response-context-hint">Select text &amp; right-click to comment</span>
+                                </div>
+                                <div class="section-label-right">
+                                    @if (!string.IsNullOrEmpty(_feedbackStatusMessage))
+                                    {
+                                        <span class="feedback-status-pill">@_feedbackStatusMessage</span>
+                                    }
+                                    <button type="button"
+                                            class="response-reply-btn"
+                                            title="Reply to the entire model response"
+                                            @onclick="OpenReplyForCurrentResponse">
+                                        Reply
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="markdown-body" @key="SelectedConversation.Id">
+                                @((MarkupString)GetCachedConversationHtml(SelectedConversation))
+                            </div>
+                        </section>
+
+                        @if (!string.IsNullOrWhiteSpace(SelectedConversation.ThoughtsMd))
+                        {
+                            var isThoughtsExpanded = IsThoughtsExpanded(SelectedConversation.Id);
+                            <section class="detail-section thoughts-section thoughts-collapsed-section" @oncontextmenu:stopPropagation="true">
+                                <button type="button"
+                                        class="thoughts-collapse-toggle @(isThoughtsExpanded ? "expanded" : "")"
+                                        @onclick="() => ToggleThoughtsExpanded(SelectedConversation.Id)">
+                                    <div class="section-label-left">
+                                        <span class="thoughts-collapse-chevron">@(isThoughtsExpanded ? "▾" : "▸")</span>
+                                        <span>THOUGHTS</span>
+                                    </div>
+                                    <span class="thoughts-collapse-hint">@(isThoughtsExpanded ? "Hide thoughts" : "Show thoughts")</span>
+                                </button>
+                                @if (isThoughtsExpanded)
+                                {
+                                    <div class="markdown-body thoughts-markdown-body" @key="@($"thoughts-done-{SelectedConversation.Id}")">
+                                        @((MarkupString)GetCachedThoughtsHtml(SelectedConversation))
+                                    </div>
+                                }
+                            </section>
+                        }
+                    }
 
                     @if (!string.IsNullOrWhiteSpace(SelectedConversation.DiffPatch))
                     {
@@ -531,6 +590,7 @@
     private bool _gitDiffNeedsRender;
     private string _turnFileFilter = string.Empty;
     private long? _lastJsRenderedConversationId;
+    private string? _lastJsRenderedResponseMd;
     private long? _lastJsRenderedSuggestionId;
     private string? _lastJsRenderedLeftPaneTab;
     private string? _lastJsRenderedTurnFilter;
@@ -538,6 +598,10 @@
     private long? _cachedMdConversationId;
     private string? _cachedMdConversationSource;
     private string _cachedMdConversationHtml = string.Empty;
+    private long? _cachedMdThoughtsId;
+    private string? _cachedMdThoughtsSource;
+    private string _cachedMdThoughtsHtml = string.Empty;
+    private readonly HashSet<long> _expandedThoughtsIds = [];
     private long? _cachedMdSuggestionId;
     private string? _cachedMdSuggestionHumanSource;
     private string _cachedMdSuggestionHumanHtml = string.Empty;
@@ -563,7 +627,8 @@
                 var c = _conversations[i];
                 if (!hasFilter
                     || (c.Prompt?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
-                    || (c.ResponseMd?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false))
+                    || (c.ResponseMd?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (c.ThoughtsMd?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false))
                 {
                     list.Add(new IndexedConversation(i + 1, c));
                 }
@@ -677,7 +742,8 @@
         else if (!_isGitCompareOpen && SelectedConversation is not null)
         {
             var convChanged = _lastJsRenderedLeftPaneTab != _leftPaneTab
-                || _lastJsRenderedConversationId != SelectedConversation.Id;
+                || _lastJsRenderedConversationId != SelectedConversation.Id
+                || !string.Equals(_lastJsRenderedResponseMd, SelectedConversation.ResponseMd, StringComparison.Ordinal);
             var diffChanged = convChanged
                 || _lastJsRenderedTurnFilter != _turnFileFilter
                 || _lastJsRenderedTurnFormat != _gitOutputFormat;
@@ -686,6 +752,7 @@
             {
                 _lastJsRenderedLeftPaneTab = _leftPaneTab;
                 _lastJsRenderedConversationId = SelectedConversation.Id;
+                _lastJsRenderedResponseMd = SelectedConversation.ResponseMd;
                 _lastJsRenderedTurnFilter = _turnFileFilter;
                 _lastJsRenderedTurnFormat = _gitOutputFormat;
 
@@ -1242,6 +1309,33 @@
         _feedbackStatusMessage = null;
     }
 
+    private void OpenReplyForCurrentResponse()
+    {
+        if (SelectedConversation is null || string.IsNullOrEmpty(_selectedSessionId))
+        {
+            return;
+        }
+
+        _feedbackComment = string.Empty;
+        _feedbackPreventKeyDefault = false;
+        _feedbackOpenNonce++;
+        _feedbackQuotedText = null;
+        _feedbackLocationContext = "Model Response Reply";
+        _feedbackTopPx = 110;
+        _isFeedbackOpen = true;
+        _feedbackStatusMessage = null;
+    }
+
+    private bool IsThoughtsExpanded(long conversationId) =>
+        _expandedThoughtsIds.Contains(conversationId);
+
+    private void ToggleThoughtsExpanded(long conversationId)
+    {
+        if (!_expandedThoughtsIds.Remove(conversationId))
+        {
+            _expandedThoughtsIds.Add(conversationId);
+        }
+    }
     private void ClearFeedbackQuote()
     {
         _feedbackQuotedText = null;
@@ -1571,6 +1665,19 @@
         _cachedMdConversationSource = conv.ResponseMd;
         _cachedMdConversationHtml = RenderMarkdown(conv.ResponseMd);
         return _cachedMdConversationHtml;
+    }
+
+    private string GetCachedThoughtsHtml(ConversationRecord conv)
+    {
+        var source = conv.ThoughtsMd ?? string.Empty;
+        if (_cachedMdThoughtsId == conv.Id && string.Equals(_cachedMdThoughtsSource, source, StringComparison.Ordinal))
+        {
+            return _cachedMdThoughtsHtml;
+        }
+        _cachedMdThoughtsId = conv.Id;
+        _cachedMdThoughtsSource = source;
+        _cachedMdThoughtsHtml = RenderMarkdown(source);
+        return _cachedMdThoughtsHtml;
     }
 
     private string GetCachedSuggestionHumanHtml(SuggestionRecord sug)

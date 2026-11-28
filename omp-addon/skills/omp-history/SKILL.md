@@ -20,11 +20,10 @@ alwaysApply: true
 2. **Session Rename**:
    - When a session is renamed (via `/rename` or title changes), sends `PUT /api/sessions/{sessionId}` with `{ name, repo }`.
 
-3. **Conversation Turn & File Diff Logging**:
-   - Snapshots the Git working tree before (`before_agent_start`) and after (`agent_end`) each turn using a temporary `GIT_INDEX_FILE` (`git add -A && git write-tree`) so the real `.git/index` and commit history remain untouched.
-   - Posts `{ sessionId, repo, repoPath, sessionName, prompt, responseMd, diffPatch, gitTreeBefore, gitTreeAfter }` to `POST /api/conversations`.
-   - Includes **only the final Markdown response** (`type === "text"` blocks) and excludes all model thinking blocks (`thinking`) and intermediate tool outputs.
-
+3. **Conversation Turn, Live Thoughts & File Diff Logging**:
+   - Creates the turn immediately on `before_agent_start` (`POST /api/conversations` with `isPending: true`), showing the user question/task and a live **Thoughts** section in `omp-history` while the task executes.
+   - Streams model `thinking` blocks (`message_update` / `message_end`) to `PUT /api/conversations/{id}` during execution.
+   - On `agent_end`, snapshots the Git working tree (`git add -A && git write-tree` via temporary `GIT_INDEX_FILE`), finalizes `responseMd`, `thoughtsMd`, `isPending: false`, and collapses the **Thoughts** section below the **Model Response**.
 4. **Error Handling (`Start server / Retry / Disable`)**:
    - If posting to `omp-history` fails, prompts:
      `"Could not post to omp-history. Start server/Retry/Disable"` with choices `Start server`, `Retry`, and `Disable`.
@@ -63,7 +62,10 @@ alwaysApply: true
 - `DELETE /api/sessions/{sessionId}`
 - `GET /api/deleted-sessions`
 - `POST /api/conversations`
-  - Body: `{ "sessionId": "<id>", "repo": "<repo>", "repoPath": "<path>", "sessionName": "<name>", "prompt": "<user-question>", "responseMd": "<final-markdown-reply>", "diffPatch": "<unified-diff>", "gitTreeBefore": "<sha>", "gitTreeAfter": "<sha>" }`
+  - Body: `{ "sessionId": "<id>", "repo": "<repo>", "repoPath": "<path>", "sessionName": "<name>", "prompt": "<user-question>", "responseMd": "<final-markdown-reply>", "thoughtsMd": "<thinking-markdown>", "isPending": false, "diffPatch": "<unified-diff>", "gitTreeBefore": "<sha>", "gitTreeAfter": "<sha>" }`
+- `PUT /api/conversations/{conversationId}`
+  - Body: `{ "responseMd": "<final-markdown-reply>", "thoughtsMd": "<thinking-markdown>", "isPending": false, "diffPatch": "<unified-diff>", "gitTreeBefore": "<sha>", "gitTreeAfter": "<sha>" }`
+- `DELETE /api/conversations/{conversationId}`
 - `GET /api/repos`
 - `GET /api/repos/{repo}/sessions`
 - `GET /api/sessions/{sessionId}/conversations`

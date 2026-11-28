@@ -159,8 +159,11 @@ export function purgeDeletedLocalSessionFiles(
 interface ContentBlock {
   type?: string;
   text?: string;
+  thinking?: string;
+  name?: string;
+  intent?: string;
+  arguments?: Record<string, unknown>;
 }
-
 interface UsageCostView {
   input?: number;
   output?: number;
@@ -308,11 +311,16 @@ interface AgentEndEventView {
   messages?: SessionEntryRecord[];
 }
 
+interface MessageLifecycleEventView {
+  message?: RoleMessage | SessionEntryRecord;
+}
+
 interface ExtensionHostAPI {
   on: {
     (event: "session_start" | "session_switch", handler: (event: unknown, ctx: ExtensionContextView) => Promise<void> | void): void;
     (event: "input", handler: (event: InputEventView, ctx: ExtensionContextView) => Promise<void> | void): void;
     (event: "before_agent_start", handler: (event: BeforeAgentStartEventView, ctx: ExtensionContextView) => Promise<unknown> | unknown): void;
+    (event: "message_update" | "message_end", handler: (event: MessageLifecycleEventView, ctx: ExtensionContextView) => Promise<void> | void): void;
     (event: "agent_end", handler: (event: AgentEndEventView, ctx: ExtensionContextView) => Promise<void> | void): void;
   };
   getSessionName?: () => string | undefined;
@@ -549,6 +557,59 @@ export function extractTextFromContent(content: unknown): string {
   return parts.join("\n\n").trim();
 }
 
+export function extractThinkingFromContent(content: unknown): string {
+  if (!Array.isArray(content)) {
+    return "";
+  }
+
+  const parts: string[] = [];
+  const toolSteps: string[] = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object") continue;
+    const block = item as ContentBlock;
+    if (block.type === "thinking") {
+      const raw = typeof block.thinking === "string"
+        ? block.thinking
+        : typeof block.text === "string"
+          ? block.text
+          : "";
+      const cleaned = raw.trim();
+      if (cleaned) {
+        parts.push(cleaned);
+      }
+    } else if (block.type === "toolCall") {
+      const rawIntent = typeof block.intent === "string" && block.intent.trim()
+        ? block.intent.trim()
+        : typeof block.arguments?.i === "string" && block.arguments.i.trim()
+          ? block.arguments.i.trim()
+          : "";
+      const toolName = typeof block.name === "string" && block.name.trim() ? block.name.trim() : "tool";
+      if (rawIntent) {
+        toolSteps.push(`- *${rawIntent}* (\`${toolName}\`)`);
+      } else if (toolName) {
+        toolSteps.push(`- Running \`${toolName}\``);
+      }
+    }
+  }
+  if (toolSteps.length > 0) {
+    parts.push(toolSteps.join("\n"));
+  }
+  return parts.join("\n\n").trim();
+}
+
+export function extractThoughtsFromMessages(messages: SessionEntryRecord[]): string {
+  if (!Array.isArray(messages) || messages.length === 0) return "";
+  const parts: string[] = [];
+  for (const msgRaw of messages) {
+    const msg = msgRaw?.type === "message" && msgRaw?.message ? msgRaw.message : msgRaw;
+    if (msg?.role !== "assistant") continue;
+    const thought = extractThinkingFromContent(msg?.content);
+    if (thought) {
+      parts.push(thought);
+    }
+  }
+  return parts.join("\n\n").trim();
+}
 export function extractUsageMetricsFromMessages(messages: SessionEntryRecord[]): TurnUsageMetrics {
   let totalCostUsd = 0;
   let hasCost = false;
@@ -661,13 +722,17 @@ export async function fetchCopilotQuotaSnapshot(): Promise<CopilotQuotaSnapshot 
 
 export function extractLatestTurnFromMessages(
   messages: SessionEntryRecord[],
-): ({ prompt: string; responseMd: string; aborted?: boolean } & TurnUsageMetrics) | undefined {
+): ({ prompt: string; responseMd: string; thoughtsMd?: string; aborted?: boolean } & TurnUsageMetrics) | undefined {
   if (!Array.isArray(messages) || messages.length === 0) return undefined;
 
   let lastUserIdx = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     const unwrapped = msg?.type === "message" && msg?.message ? msg.message : msg;
+    if (unwrapped?.role === "developer") {
+      // Turn was triggered by a harness/developer reminder rather than a user prompt
+      return undefined;
+    }
     if (unwrapped?.role === "user") {
       lastUserIdx = i;
       break;
@@ -675,7 +740,6 @@ export function extractLatestTurnFromMessages(
   }
 
   if (lastUserIdx < 0) return undefined;
-
   const userMsgRaw = messages[lastUserIdx];
   const userMsg = userMsgRaw?.type === "message" && userMsgRaw?.message ? userMsgRaw.message : userMsgRaw;
   const prompt = extractTextFromContent(userMsg?.content);
@@ -694,6 +758,7 @@ export function extractLatestTurnFromMessages(
 
   const turnAssistantMessages = messages.slice(lastUserIdx + 1);
   const usageMetrics = extractUsageMetricsFromMessages(turnAssistantMessages);
+  const thoughtsMd = extractThoughtsFromMessages(turnAssistantMessages) || undefined;
 
   for (let i = messages.length - 1; i > lastUserIdx; i--) {
     const msgRaw = messages[i];
@@ -701,7 +766,7 @@ export function extractLatestTurnFromMessages(
     if (msg?.role === "assistant" && msg.stopReason === "stop") {
       const text = extractTextFromContent(msg?.content);
       if (text) {
-        return { prompt, responseMd: text, ...usageMetrics };
+        return { prompt, responseMd: text, thoughtsMd, ...usageMetrics };
       }
     }
   }
@@ -712,7 +777,7 @@ export function extractLatestTurnFromMessages(
     if (msg?.role === "assistant") {
       const text = extractTextFromContent(msg?.content);
       if (text) {
-        return { prompt, responseMd: text, ...usageMetrics };
+        return { prompt, responseMd: text, thoughtsMd, ...usageMetrics };
       }
     }
   }
@@ -814,6 +879,13 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
   let turnTreeBefore: string | undefined;
   let turnQuotaBefore: CopilotQuotaSnapshot | undefined;
   let pendingSuggestionIds: number[] = [];
+  let activeConversationId: number | undefined;
+  let pendingCreationPromise: Promise<number | undefined> | undefined;
+  let finalizedThoughtsBlocks: string[] = [];
+  let currentStreamingThought = "";
+  let lastSentThoughtsMd = "";
+  let lastThoughtsPushAt = 0;
+  let thoughtsFlushTimer: NodeJS.Timeout | undefined;
   let cachedPersonalDocsBlock = "";
   let personalDocsInjectedInSession = false;
   const warnedContradictionKeys = new Set<string>();
@@ -1016,16 +1088,16 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
     return `Session ${id.slice(0, 8)}`;
   }
 
-  async function requestWithRetryPrompt(
+  async function requestWithRetryPrompt<T = unknown>(
     ctx: ExtensionContextView,
     method: "POST" | "PUT",
     endpointPath: string,
     payload: Record<string, unknown>,
-  ): Promise<boolean> {
-    if (disabled) return false;
+  ): Promise<{ ok: boolean; data?: T }> {
+    if (disabled) return { ok: false };
 
     const baseUrl = ensureConfiguredBaseUrl(ctx);
-    if (!baseUrl) return false;
+    if (!baseUrl) return { ok: false };
     const url = `${baseUrl}${endpointPath}`;
     while (!disabled) {
       try {
@@ -1036,7 +1108,13 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
           signal: AbortSignal.timeout(4000),
         });
         if (res.ok) {
-          return true;
+          let data: T | undefined;
+          try {
+            data = (await res.json()) as T;
+          } catch {
+            // ignore empty/non-json response
+          }
+          return { ok: true, data };
         }
         if (res.status === 401 || res.status === 403) {
           ctx?.ui?.notify?.(
@@ -1044,7 +1122,7 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
             "error",
           );
           disabled = true;
-          return false;
+          return { ok: false };
         }
       } catch {
         // handled below
@@ -1071,18 +1149,95 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
           }
           disabled = true;
           ctx.ui.notify?.("omp-history posting disabled for this session.", "warning");
-          return false;
+          return { ok: false };
         } catch {
           disabled = true;
-          return false;
+          return { ok: false };
         }
       } else {
         ctx?.ui?.notify?.("Could not post to omp-history. Start server/Retry/Disable", "warning");
-        return false;
+        return { ok: false };
       }
     }
 
-    return false;
+    return { ok: false };
+  }
+
+  function resetActiveTurnTracking(): void {
+    activeConversationId = undefined;
+    pendingCreationPromise = undefined;
+    finalizedThoughtsBlocks = [];
+    currentStreamingThought = "";
+    lastSentThoughtsMd = "";
+    lastThoughtsPushAt = 0;
+    if (thoughtsFlushTimer) {
+      clearTimeout(thoughtsFlushTimer);
+      thoughtsFlushTimer = undefined;
+    }
+  }
+
+  function getCombinedLiveThoughts(): string {
+    const blocks = [...finalizedThoughtsBlocks];
+    if (currentStreamingThought.trim()) {
+      const streamingTrimmed = currentStreamingThought.trim();
+      if (blocks.length === 0 || blocks[blocks.length - 1] !== streamingTrimmed) {
+        blocks.push(streamingTrimmed);
+      }
+    }
+    return blocks.join("\n\n").trim();
+  }
+
+  async function pushLiveThoughtsUpdate(ctx: ExtensionContextView, force = false): Promise<void> {
+    if (disabled) return;
+    const baseUrl = resolveBaseUrl();
+    if (!baseUrl) return;
+
+    let convId = activeConversationId;
+    if (!convId && pendingCreationPromise) {
+      try {
+        convId = await pendingCreationPromise;
+      } catch {
+        return;
+      }
+    }
+    if (!convId) return;
+
+    const combined = getCombinedLiveThoughts();
+    if (!combined || combined === lastSentThoughtsMd) return;
+
+    const now = Date.now();
+    if (!force && now - lastThoughtsPushAt < 350) {
+      if (!thoughtsFlushTimer) {
+        thoughtsFlushTimer = setTimeout(() => {
+          thoughtsFlushTimer = undefined;
+          void pushLiveThoughtsUpdate(ctx, true);
+        }, 350 - (now - lastThoughtsPushAt));
+        thoughtsFlushTimer.unref?.();
+      }
+      return;
+    }
+
+    if (thoughtsFlushTimer) {
+      clearTimeout(thoughtsFlushTimer);
+      thoughtsFlushTimer = undefined;
+    }
+
+    lastSentThoughtsMd = combined;
+    lastThoughtsPushAt = now;
+
+    try {
+      await fetch(`${baseUrl}/api/conversations/${convId}`, {
+        method: "PUT",
+        headers: buildRequestHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          thoughtsMd: combined,
+          isPending: true,
+        }),
+        signal: AbortSignal.timeout(2500),
+      });
+    } catch {
+      // ignore transient streaming update errors
+    }
   }
 
   async function syncSessionRegistration(ctx: ExtensionContextView): Promise<void> {
@@ -1230,6 +1385,7 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
     turnTreeBefore = undefined;
     turnQuotaBefore = undefined;
     pendingSuggestionIds = [];
+    resetActiveTurnTracking();
     personalDocsInjectedInSession = false;
     await syncSessionRegistration(ctx);
     await loadAndCheckPersonalDocs(ctx);
@@ -1276,7 +1432,15 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
       if (cleaned) {
         latestUserPrompt = cleaned;
         promptInFlight = true;
+      } else {
+        // Pure system-reminder / developer follow-up turn — do not create or log a turn
+        promptInFlight = false;
+        resetActiveTurnTracking();
+        return;
       }
+    }
+    if (!promptInFlight) {
+      return;
     }
     if (!turnTreeBefore) {
       turnTreeBefore = await captureGitTreeSnapshot(ctx?.cwd || process.cwd());
@@ -1284,6 +1448,47 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
     turnQuotaBefore = await fetchCopilotQuotaSnapshot();
     await checkAndSyncSessionRename(ctx);
     await loadAndCheckPersonalDocs(ctx);
+
+    const sessionId = readSessionId(ctx);
+    if (!disabled && sessionId && latestUserPrompt && !activeConversationId && !pendingCreationPromise) {
+      const effectiveCwd = ctx?.cwd || process.cwd();
+      const repo = lastKnownRepo ?? resolveRepoName(effectiveCwd);
+      const repoPath = resolveRepoRootPath(effectiveCwd);
+      const sessionName = readSessionName(ctx);
+      lastKnownSessionName = sessionName;
+      let currentModelSpec: string | undefined;
+      try {
+        const m = ctx?.models?.current?.() ?? ctx?.model;
+        if (m?.provider && m?.id) {
+          currentModelSpec = `${m.provider}/${m.id}`;
+        } else if (m?.id) {
+          currentModelSpec = m.id;
+        }
+      } catch {
+        // ignore
+      }
+
+      pendingCreationPromise = (async () => {
+        const createdRes = await requestWithRetryPrompt<{ id?: number }>(ctx, "POST", "/api/conversations", {
+          sessionId,
+          repo,
+          repoPath,
+          sessionName,
+          prompt: latestUserPrompt,
+          responseMd: "",
+          thoughtsMd: "",
+          isPending: true,
+          gitTreeBefore: turnTreeBefore,
+          model: currentModelSpec,
+        });
+        if (createdRes.ok && typeof createdRes.data?.id === "number" && createdRes.data.id > 0) {
+          activeConversationId = createdRes.data.id;
+          return createdRes.data.id;
+        }
+        return undefined;
+      })();
+      await pendingCreationPromise;
+    }
 
     if (cachedPersonalDocsBlock && !personalDocsInjectedInSession) {
       personalDocsInjectedInSession = true;
@@ -1300,6 +1505,35 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
     }
   });
 
+  pi.on("message_update", (event, ctx) => {
+    if (disabled || (ctx?.agent?.kind && ctx.agent.kind !== "main")) return;
+    const rawMsg = event?.message as SessionEntryRecord | undefined;
+    const msg = rawMsg?.type === "message" && rawMsg?.message ? rawMsg.message : rawMsg;
+    if (msg?.role !== "assistant") return;
+
+    const thought = extractThinkingFromContent(msg?.content);
+    if (thought && thought !== currentStreamingThought) {
+      currentStreamingThought = thought;
+      void pushLiveThoughtsUpdate(ctx, false);
+    }
+  });
+
+  pi.on("message_end", (event, ctx) => {
+    if (disabled || (ctx?.agent?.kind && ctx.agent.kind !== "main")) return;
+    const rawMsg = event?.message as SessionEntryRecord | undefined;
+    const msg = rawMsg?.type === "message" && rawMsg?.message ? rawMsg.message : rawMsg;
+    if (msg?.role !== "assistant") return;
+
+    const thought = extractThinkingFromContent(msg?.content);
+    currentStreamingThought = "";
+    if (thought) {
+      if (finalizedThoughtsBlocks.length === 0 || finalizedThoughtsBlocks[finalizedThoughtsBlocks.length - 1] !== thought) {
+        finalizedThoughtsBlocks.push(thought);
+      }
+      void pushLiveThoughtsUpdate(ctx, true);
+    }
+  });
+
   pi.on("agent_end", async (event, ctx) => {
     if (disabled || (ctx?.agent?.kind && ctx.agent.kind !== "main")) return;
 
@@ -1308,29 +1542,101 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
 
     await checkAndSyncSessionRename(ctx);
 
+    let pendingConvId = activeConversationId;
+    if (!pendingConvId && pendingCreationPromise) {
+      try {
+        pendingConvId = await pendingCreationPromise;
+      } catch {
+        // ignore
+      }
+    }
+    const streamedThoughts = getCombinedLiveThoughts();
+    resetActiveTurnTracking();
+
     const eventMessages = Array.isArray(event?.messages) ? event.messages : [];
     const branchEntries = ctx?.sessionManager?.getBranch?.() ?? [];
+
+    // Check if the latest trigger in eventMessages or branchEntries is a developer/system reminder
+    const checkMessages = eventMessages.length > 0 ? eventMessages : branchEntries;
+    for (let i = checkMessages.length - 1; i >= 0; i--) {
+      const m = checkMessages[i];
+      const unwrapped = m?.type === "message" && m?.message ? m.message : m;
+      if (unwrapped?.role === "developer") {
+        promptInFlight = false;
+        turnTreeBefore = undefined;
+        return;
+      }
+      if (unwrapped?.role === "user") {
+        break;
+      }
+    }
 
     const fromEvent = extractLatestTurnFromMessages(eventMessages);
     if (fromEvent?.aborted) {
       promptInFlight = false;
       turnTreeBefore = undefined;
+      if (pendingConvId) {
+        const baseUrl = resolveBaseUrl();
+        if (baseUrl) {
+          try {
+            await fetch(`${baseUrl}/api/conversations/${pendingConvId}`, {
+              method: "DELETE",
+              headers: buildRequestHeaders(),
+              signal: AbortSignal.timeout(2500),
+            });
+          } catch {
+            // ignore
+          }
+        }
+      }
       return;
     }
 
-    const fromBranch = !fromEvent ? extractLatestTurnFromMessages(branchEntries) : undefined;
+    const fromBranch = !fromEvent && promptInFlight ? extractLatestTurnFromMessages(branchEntries) : undefined;
     if (fromBranch?.aborted) {
       promptInFlight = false;
       turnTreeBefore = undefined;
+      if (pendingConvId) {
+        const baseUrl = resolveBaseUrl();
+        if (baseUrl) {
+          try {
+            await fetch(`${baseUrl}/api/conversations/${pendingConvId}`, {
+              method: "DELETE",
+              headers: buildRequestHeaders(),
+              signal: AbortSignal.timeout(2500),
+            });
+          } catch {
+            // ignore
+          }
+        }
+      }
       return;
     }
-
     const prompt = fromEvent?.prompt ?? fromBranch?.prompt ?? latestUserPrompt;
     const responseMd = fromEvent?.responseMd ?? fromBranch?.responseMd;
+    const thoughtsMd = fromEvent?.thoughtsMd ?? fromBranch?.thoughtsMd ?? (streamedThoughts || undefined);
 
     if (!prompt || !responseMd) {
       promptInFlight = false;
       turnTreeBefore = undefined;
+      if (pendingConvId && !responseMd) {
+        const baseUrl = resolveBaseUrl();
+        if (baseUrl) {
+          try {
+            await fetch(`${baseUrl}/api/conversations/${pendingConvId}`, {
+              method: "PUT",
+              headers: buildRequestHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({
+                thoughtsMd,
+                isPending: false,
+              }),
+              signal: AbortSignal.timeout(2500),
+            });
+          } catch {
+            // ignore
+          }
+        }
+      }
       return;
     }
     if (!promptInFlight && !fromEvent) return;
@@ -1363,13 +1669,39 @@ export default function ompHistoryExtension(pi: ExtensionHostAPI): void {
     const suggestionIds = pendingSuggestionIds.length > 0 ? [...pendingSuggestionIds] : undefined;
     pendingSuggestionIds = [];
 
+    if (pendingConvId) {
+      const updRes = await requestWithRetryPrompt(ctx, "PUT", `/api/conversations/${pendingConvId}`, {
+        repo,
+        repoPath,
+        sessionName,
+        responseMd,
+        thoughtsMd,
+        isPending: false,
+        diffPatch,
+        gitTreeBefore: treeBefore,
+        gitTreeAfter: treeAfter,
+        creditsUsed: measuredCredits,
+        costUsd: turnUsage?.costUsd,
+        totalTokens: turnUsage?.totalTokens,
+        model: turnUsage?.model,
+        copilotQuota,
+        suggestionIds,
+      });
+      if (updRes.ok) {
+        return;
+      }
+    }
+
     await requestWithRetryPrompt(ctx, "POST", "/api/conversations", {
+      conversationId: pendingConvId,
       sessionId,
       repo,
       repoPath,
       sessionName,
       prompt,
       responseMd,
+      thoughtsMd,
+      isPending: false,
       diffPatch,
       gitTreeBefore: treeBefore,
       gitTreeAfter: treeAfter,

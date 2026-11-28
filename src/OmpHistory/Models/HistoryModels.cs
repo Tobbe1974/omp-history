@@ -30,8 +30,9 @@ public sealed record ConversationRecord(
     double? CostUsd = null,
     long? TotalTokens = null,
     string? Model = null,
-    int SuggestionCount = 0);
-
+    int SuggestionCount = 0,
+    string? ThoughtsMd = null,
+    bool IsPending = false);
 public sealed record IndexedConversation(
     int TurnNumber,
     ConversationRecord Record);
@@ -62,7 +63,27 @@ public sealed record CreateConversationRequest(
     long? TotalTokens = null,
     string? Model = null,
     CopilotQuotaSnapshot? CopilotQuota = null,
-    IReadOnlyList<long>? SuggestionIds = null);
+    IReadOnlyList<long>? SuggestionIds = null,
+    string? ThoughtsMd = null,
+    bool IsPending = false,
+    long? ConversationId = null);
+
+public sealed record UpdateConversationRequest(
+    string? ResponseMd = null,
+    string? ThoughtsMd = null,
+    bool? IsPending = null,
+    string? DiffPatch = null,
+    string? GitTreeBefore = null,
+    string? GitTreeAfter = null,
+    double? CreditsUsed = null,
+    double? CostUsd = null,
+    long? TotalTokens = null,
+    string? Model = null,
+    CopilotQuotaSnapshot? CopilotQuota = null,
+    IReadOnlyList<long>? SuggestionIds = null,
+    string? Repo = null,
+    string? SessionName = null,
+    string? RepoPath = null);
 public sealed record FeedbackItem(
     string Id,
     string SessionId,

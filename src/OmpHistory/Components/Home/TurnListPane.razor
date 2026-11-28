@@ -89,10 +89,20 @@
                                     💡 @conv.SuggestionCount
                                 </span>
                             }
-                            <span class="turn-credits-badge @(conv.CreditsUsed.HasValue ? "" : "usage-na")"
-                                  title="@FormatUsageTooltip(conv.CreditsUsed, conv.CostUsd, conv.TotalTokens, conv.Model)">
-                                Cr: @FormatCredits(conv.CreditsUsed)
-                            </span>
+                            @if (conv.IsPending)
+                            {
+                                <span class="turn-thinking-badge" title="Agent is currently thinking and executing this task">
+                                    <span class="thoughts-live-dot"></span>
+                                    Thinking…
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="turn-credits-badge @(conv.CreditsUsed.HasValue ? "" : "usage-na")"
+                                      title="@FormatUsageTooltip(conv.CreditsUsed, conv.CostUsd, conv.TotalTokens, conv.Model)">
+                                    Cr: @FormatCredits(conv.CreditsUsed)
+                                </span>
+                            }
                         </div>
                         <span class="turn-time">@FormatTimestamp(conv.CreatedAt)</span>
                     </div>

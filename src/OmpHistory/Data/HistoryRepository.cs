@@ -65,9 +65,10 @@ public sealed class HistoryRepository
                 diff_patch TEXT,
                 git_tree_before TEXT,
                 git_tree_after TEXT,
+                thoughts_md TEXT,
+                is_pending INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
             );
-
             CREATE INDEX IF NOT EXISTS idx_conversations_session_id ON conversations(session_id);
 
             CREATE TABLE IF NOT EXISTS deleted_sessions (
@@ -143,7 +144,9 @@ public sealed class HistoryRepository
             "ALTER TABLE conversations ADD COLUMN credits_used REAL;",
             "ALTER TABLE conversations ADD COLUMN cost_usd REAL;",
             "ALTER TABLE conversations ADD COLUMN total_tokens INTEGER;",
-            "ALTER TABLE conversations ADD COLUMN model TEXT;"
+            "ALTER TABLE conversations ADD COLUMN model TEXT;",
+            "ALTER TABLE conversations ADD COLUMN thoughts_md TEXT;",
+            "ALTER TABLE conversations ADD COLUMN is_pending INTEGER NOT NULL DEFAULT 0;"
         })
         {
             try
@@ -304,14 +307,43 @@ public sealed class HistoryRepository
         double? costUsd = null,
         long? totalTokens = null,
         string? model = null,
-        IReadOnlyList<long>? suggestionIds = null)
+        IReadOnlyList<long>? suggestionIds = null,
+        string? thoughtsMd = null,
+        bool isPending = false,
+        long? existingConversationId = null)
     {
+        if (existingConversationId is > 0)
+        {
+            var updated = UpdateConversation(
+                existingConversationId.Value,
+                new UpdateConversationRequest(
+                    ResponseMd: responseMd,
+                    ThoughtsMd: thoughtsMd,
+                    IsPending: isPending,
+                    DiffPatch: diffPatch,
+                    GitTreeBefore: gitTreeBefore,
+                    GitTreeAfter: gitTreeAfter,
+                    CreditsUsed: creditsUsed,
+                    CostUsd: costUsd,
+                    TotalTokens: totalTokens,
+                    Model: model,
+                    SuggestionIds: suggestionIds,
+                    Repo: repo,
+                    SessionName: sessionName,
+                    RepoPath: repoPath));
+            if (updated is not null)
+            {
+                return updated;
+            }
+        }
+
         var now = DateTime.UtcNow.ToString("O");
         var normalizedRepoPath = string.IsNullOrWhiteSpace(repoPath) ? null : repoPath.Trim();
         var normalizedDiffPatch = string.IsNullOrWhiteSpace(diffPatch) ? null : diffPatch;
         var normalizedTreeBefore = string.IsNullOrWhiteSpace(gitTreeBefore) ? null : gitTreeBefore.Trim();
         var normalizedTreeAfter = string.IsNullOrWhiteSpace(gitTreeAfter) ? null : gitTreeAfter.Trim();
         var normalizedModel = string.IsNullOrWhiteSpace(model) ? null : model.Trim();
+        var normalizedThoughts = string.IsNullOrWhiteSpace(thoughtsMd) ? null : thoughtsMd.Trim();
         using var conn = OpenConnection();
         using var tx = conn.BeginTransaction();
 
@@ -358,8 +390,8 @@ public sealed class HistoryRepository
         {
             insertCmd.Transaction = tx;
             insertCmd.CommandText = """
-                INSERT INTO conversations (session_id, prompt, response_md, created_at, diff_patch, git_tree_before, git_tree_after, credits_used, cost_usd, total_tokens, model)
-                VALUES ($sessionId, $prompt, $responseMd, $now, $diffPatch, $gitTreeBefore, $gitTreeAfter, $creditsUsed, $costUsd, $totalTokens, $model);
+                INSERT INTO conversations (session_id, prompt, response_md, created_at, diff_patch, git_tree_before, git_tree_after, credits_used, cost_usd, total_tokens, model, thoughts_md, is_pending)
+                VALUES ($sessionId, $prompt, $responseMd, $now, $diffPatch, $gitTreeBefore, $gitTreeAfter, $creditsUsed, $costUsd, $totalTokens, $model, $thoughtsMd, $isPending);
                 SELECT last_insert_rowid();
                 """;
             insertCmd.Parameters.AddWithValue("$sessionId", sessionId);
@@ -373,6 +405,8 @@ public sealed class HistoryRepository
             insertCmd.Parameters.AddWithValue("$costUsd", (object?)costUsd ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("$totalTokens", (object?)totalTokens ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("$model", (object?)normalizedModel ?? DBNull.Value);
+            insertCmd.Parameters.AddWithValue("$thoughtsMd", (object?)normalizedThoughts ?? DBNull.Value);
+            insertCmd.Parameters.AddWithValue("$isPending", isPending ? 1 : 0);
             id = (long)insertCmd.ExecuteScalar()!;
         }
         var linkedSuggestions = 0;
@@ -398,7 +432,6 @@ public sealed class HistoryRepository
             }
         }
 
-
         tx.Commit();
         _notifier.NotifyConversationAdded(effectiveRepo, sessionId, id);
 
@@ -415,9 +448,189 @@ public sealed class HistoryRepository
             costUsd,
             totalTokens,
             normalizedModel,
-            linkedSuggestions);
+            linkedSuggestions,
+            normalizedThoughts,
+            isPending);
     }
 
+    public ConversationRecord? UpdateConversation(long conversationId, UpdateConversationRequest req)
+    {
+        var now = DateTime.UtcNow.ToString("O");
+        using var conn = OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        ConversationRecord? existing = null;
+        using (var getCmd = conn.CreateCommand())
+        {
+            getCmd.Transaction = tx;
+            getCmd.CommandText = """
+                SELECT c.id,
+                       c.session_id,
+                       c.prompt,
+                       c.response_md,
+                       c.created_at,
+                       c.diff_patch,
+                       c.git_tree_before,
+                       c.git_tree_after,
+                       c.credits_used,
+                       c.cost_usd,
+                       c.total_tokens,
+                       c.model,
+                       (SELECT COUNT(*) FROM suggestions sg WHERE sg.conversation_id = c.id) AS suggestion_count,
+                       c.thoughts_md,
+                       c.is_pending
+                FROM conversations c
+                WHERE c.id = $id
+                LIMIT 1;
+                """;
+            getCmd.Parameters.AddWithValue("$id", conversationId);
+            using var reader = getCmd.ExecuteReader();
+            if (reader.Read())
+            {
+                existing = ReadConversationRecord(reader);
+            }
+        }
+
+        if (existing is null)
+        {
+            return null;
+        }
+
+        var newResponseMd = req.ResponseMd ?? existing.ResponseMd;
+        var newThoughtsMd = req.ThoughtsMd is not null
+            ? (string.IsNullOrWhiteSpace(req.ThoughtsMd) ? null : req.ThoughtsMd.Trim())
+            : existing.ThoughtsMd;
+        var newIsPending = req.IsPending ?? existing.IsPending;
+        var newDiffPatch = req.DiffPatch is not null
+            ? (string.IsNullOrWhiteSpace(req.DiffPatch) ? null : req.DiffPatch)
+            : existing.DiffPatch;
+        var newTreeBefore = !string.IsNullOrWhiteSpace(req.GitTreeBefore)
+            ? req.GitTreeBefore.Trim()
+            : existing.GitTreeBefore;
+        var newTreeAfter = !string.IsNullOrWhiteSpace(req.GitTreeAfter)
+            ? req.GitTreeAfter.Trim()
+            : existing.GitTreeAfter;
+        var newCreditsUsed = req.CreditsUsed ?? existing.CreditsUsed;
+        var newCostUsd = req.CostUsd ?? existing.CostUsd;
+        var newTotalTokens = req.TotalTokens ?? existing.TotalTokens;
+        var newModel = !string.IsNullOrWhiteSpace(req.Model) ? req.Model.Trim() : existing.Model;
+
+        using (var updCmd = conn.CreateCommand())
+        {
+            updCmd.Transaction = tx;
+            updCmd.CommandText = """
+                UPDATE conversations
+                SET response_md = $responseMd,
+                    thoughts_md = $thoughtsMd,
+                    is_pending = $isPending,
+                    diff_patch = $diffPatch,
+                    git_tree_before = $gitTreeBefore,
+                    git_tree_after = $gitTreeAfter,
+                    credits_used = $creditsUsed,
+                    cost_usd = $costUsd,
+                    total_tokens = $totalTokens,
+                    model = $model
+                WHERE id = $id;
+                """;
+            updCmd.Parameters.AddWithValue("$id", conversationId);
+            updCmd.Parameters.AddWithValue("$responseMd", newResponseMd);
+            updCmd.Parameters.AddWithValue("$thoughtsMd", (object?)newThoughtsMd ?? DBNull.Value);
+            updCmd.Parameters.AddWithValue("$isPending", newIsPending ? 1 : 0);
+            updCmd.Parameters.AddWithValue("$diffPatch", (object?)newDiffPatch ?? DBNull.Value);
+            updCmd.Parameters.AddWithValue("$gitTreeBefore", (object?)newTreeBefore ?? DBNull.Value);
+            updCmd.Parameters.AddWithValue("$gitTreeAfter", (object?)newTreeAfter ?? DBNull.Value);
+            updCmd.Parameters.AddWithValue("$creditsUsed", (object?)newCreditsUsed ?? DBNull.Value);
+            updCmd.Parameters.AddWithValue("$costUsd", (object?)newCostUsd ?? DBNull.Value);
+            updCmd.Parameters.AddWithValue("$totalTokens", (object?)newTotalTokens ?? DBNull.Value);
+            updCmd.Parameters.AddWithValue("$model", (object?)newModel ?? DBNull.Value);
+            updCmd.ExecuteNonQuery();
+        }
+
+        using (var sessUpdCmd = conn.CreateCommand())
+        {
+            sessUpdCmd.Transaction = tx;
+            var normalizedRepoPath = string.IsNullOrWhiteSpace(req.RepoPath) ? null : req.RepoPath.Trim();
+            sessUpdCmd.CommandText = """
+                UPDATE sessions
+                SET updated_at = $now,
+                    name = CASE WHEN $hasExplicitName = 1 THEN $name ELSE name END,
+                    repo_path = COALESCE($repoPath, repo_path)
+                WHERE session_id = $sessionId;
+                """;
+            sessUpdCmd.Parameters.AddWithValue("$now", now);
+            sessUpdCmd.Parameters.AddWithValue("$hasExplicitName", !string.IsNullOrWhiteSpace(req.SessionName) ? 1 : 0);
+            sessUpdCmd.Parameters.AddWithValue("$name", req.SessionName?.Trim() ?? string.Empty);
+            sessUpdCmd.Parameters.AddWithValue("$repoPath", (object?)normalizedRepoPath ?? DBNull.Value);
+            sessUpdCmd.Parameters.AddWithValue("$sessionId", existing.SessionId);
+            sessUpdCmd.ExecuteNonQuery();
+        }
+
+        if (req.SuggestionIds is { Count: > 0 })
+        {
+            foreach (var sugId in req.SuggestionIds.Distinct())
+            {
+                if (sugId <= 0) continue;
+                using var linkCmd = conn.CreateCommand();
+                linkCmd.Transaction = tx;
+                linkCmd.CommandText = """
+                    UPDATE suggestions
+                    SET conversation_id = $convId,
+                        session_id = COALESCE(session_id, $sessionId),
+                        updated_at = $now
+                    WHERE id = $sugId;
+                    """;
+                linkCmd.Parameters.AddWithValue("$convId", conversationId);
+                linkCmd.Parameters.AddWithValue("$sessionId", existing.SessionId);
+                linkCmd.Parameters.AddWithValue("$now", now);
+                linkCmd.Parameters.AddWithValue("$sugId", sugId);
+                linkCmd.ExecuteNonQuery();
+            }
+        }
+
+        int finalSuggestionCount;
+        using (var countCmd = conn.CreateCommand())
+        {
+            countCmd.Transaction = tx;
+            countCmd.CommandText = "SELECT COUNT(*) FROM suggestions WHERE conversation_id = $convId;";
+            countCmd.Parameters.AddWithValue("$convId", conversationId);
+            finalSuggestionCount = Convert.ToInt32(countCmd.ExecuteScalar() ?? 0);
+        }
+
+        tx.Commit();
+        _notifier.NotifyChanged();
+
+        return new ConversationRecord(
+            existing.Id,
+            existing.SessionId,
+            existing.Prompt,
+            newResponseMd,
+            existing.CreatedAt,
+            newDiffPatch,
+            newTreeBefore,
+            newTreeAfter,
+            newCreditsUsed,
+            newCostUsd,
+            newTotalTokens,
+            newModel,
+            finalSuggestionCount,
+            newThoughtsMd,
+            newIsPending);
+    }
+
+    public bool DeleteConversation(long conversationId)
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM conversations WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", conversationId);
+        var rows = cmd.ExecuteNonQuery();
+        if (rows > 0)
+        {
+            _notifier.NotifyChanged();
+            return true;
+        }
+        return false;
+    }
     public IReadOnlyList<RepoSummary> GetRepos()
     {
         using var conn = OpenConnection();
@@ -720,7 +933,9 @@ public sealed class HistoryRepository
                    c.cost_usd,
                    c.total_tokens,
                    c.model,
-                   (SELECT COUNT(*) FROM suggestions sg WHERE sg.conversation_id = c.id) AS suggestion_count
+                   (SELECT COUNT(*) FROM suggestions sg WHERE sg.conversation_id = c.id) AS suggestion_count,
+                   c.thoughts_md,
+                   c.is_pending
             FROM conversations c
             WHERE c.session_id = $sessionId
             ORDER BY c.id ASC;
@@ -731,23 +946,28 @@ public sealed class HistoryRepository
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
-            list.Add(new ConversationRecord(
-                reader.GetInt64(0),
-                reader.GetString(1),
-                reader.GetString(2),
-                reader.GetString(3),
-                reader.GetString(4),
-                reader.IsDBNull(5) ? null : reader.GetString(5),
-                reader.IsDBNull(6) ? null : reader.GetString(6),
-                reader.IsDBNull(7) ? null : reader.GetString(7),
-                reader.IsDBNull(8) ? null : reader.GetDouble(8),
-                reader.IsDBNull(9) ? null : reader.GetDouble(9),
-                reader.IsDBNull(10) ? null : reader.GetInt64(10),
-                reader.IsDBNull(11) ? null : reader.GetString(11),
-                reader.GetInt32(12)));
+            list.Add(ReadConversationRecord(reader));
         }
         return list;
     }
+
+    private static ConversationRecord ReadConversationRecord(SqliteDataReader reader) =>
+        new(
+            reader.GetInt64(0),
+            reader.GetString(1),
+            reader.GetString(2),
+            reader.GetString(3),
+            reader.GetString(4),
+            reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.IsDBNull(6) ? null : reader.GetString(6),
+            reader.IsDBNull(7) ? null : reader.GetString(7),
+            reader.IsDBNull(8) ? null : reader.GetDouble(8),
+            reader.IsDBNull(9) ? null : reader.GetDouble(9),
+            reader.IsDBNull(10) ? null : reader.GetInt64(10),
+            reader.IsDBNull(11) ? null : reader.GetString(11),
+            reader.GetInt32(12),
+            reader.FieldCount > 13 && !reader.IsDBNull(13) ? reader.GetString(13) : null,
+            reader.FieldCount > 14 && !reader.IsDBNull(14) && reader.GetInt64(14) != 0);
 
     public TurnDetailsRecord? GetTurnDetails(long conversationId)
     {
@@ -770,7 +990,9 @@ public sealed class HistoryRepository
                        c.cost_usd,
                        c.total_tokens,
                        c.model,
-                       (SELECT COUNT(*) FROM suggestions sg WHERE sg.conversation_id = c.id) AS suggestion_count
+                       (SELECT COUNT(*) FROM suggestions sg WHERE sg.conversation_id = c.id) AS suggestion_count,
+                       c.thoughts_md,
+                       c.is_pending
                 FROM conversations c
                 WHERE c.id = $id
                 LIMIT 1;
@@ -779,24 +1001,10 @@ public sealed class HistoryRepository
             using var reader = cmd.ExecuteReader();
             if (reader.Read())
             {
-                sessionId = reader.GetString(1);
-                target = new ConversationRecord(
-                    reader.GetInt64(0),
-                    sessionId,
-                    reader.GetString(2),
-                    reader.GetString(3),
-                    reader.GetString(4),
-                    reader.IsDBNull(5) ? null : reader.GetString(5),
-                    reader.IsDBNull(6) ? null : reader.GetString(6),
-                    reader.IsDBNull(7) ? null : reader.GetString(7),
-                    reader.IsDBNull(8) ? null : reader.GetDouble(8),
-                    reader.IsDBNull(9) ? null : reader.GetDouble(9),
-                    reader.IsDBNull(10) ? null : reader.GetInt64(10),
-                    reader.IsDBNull(11) ? null : reader.GetString(11),
-                    reader.GetInt32(12));
+                target = ReadConversationRecord(reader);
+                sessionId = target.SessionId;
             }
         }
-
         if (target is null || string.IsNullOrWhiteSpace(sessionId))
         {
             return null;

@@ -216,23 +216,69 @@ api.MapPost("/conversations", (
         req.CostUsd,
         req.TotalTokens,
         req.Model,
-        req.SuggestionIds);
+        req.SuggestionIds,
+        req.ThoughtsMd,
+        req.IsPending,
+        req.ConversationId);
     tracker.RecordHeartbeat(req.SessionId);
     if (req.CopilotQuota is not null)
     {
         tracker.UpdateCopilotQuota(req.CopilotQuota);
     }
 
-    string? publicBaseUrl = null;
-    if (httpRequest.Host.HasValue)
+    if (!record.IsPending)
     {
-        var pathBase = httpRequest.PathBase.HasValue ? httpRequest.PathBase.Value : string.Empty;
-        publicBaseUrl = $"{httpRequest.Scheme}://{httpRequest.Host.Value}{pathBase}".TrimEnd('/');
+        string? publicBaseUrl = null;
+        if (httpRequest.Host.HasValue)
+        {
+            var pathBase = httpRequest.PathBase.HasValue ? httpRequest.PathBase.Value : string.Empty;
+            publicBaseUrl = $"{httpRequest.Scheme}://{httpRequest.Host.Value}{pathBase}".TrimEnd('/');
+        }
+        _ = ntfyService.NotifyTurnCompletedAsync(record, req.Repo, req.SessionName, publicBaseUrl);
     }
-    _ = ntfyService.NotifyTurnCompletedAsync(record, req.Repo, req.SessionName, publicBaseUrl);
 
     return Results.Created($"/api/sessions/{req.SessionId}/conversations/{record.Id}", record);
 });
+
+api.MapPut("/conversations/{conversationId:long}", (
+    long conversationId,
+    UpdateConversationRequest req,
+    HttpRequest httpRequest,
+    HistoryRepository repo,
+    ActiveSessionTracker tracker,
+    NtfyService ntfyService) =>
+{
+    var existing = repo.GetTurnDetails(conversationId)?.Conversation;
+    var wasPending = existing?.IsPending ?? false;
+
+    var updated = repo.UpdateConversation(conversationId, req);
+    if (updated is null)
+    {
+        return Results.NotFound(new { error = "Conversation not found" });
+    }
+
+    tracker.RecordHeartbeat(updated.SessionId, req.Repo);
+    if (req.CopilotQuota is not null)
+    {
+        tracker.UpdateCopilotQuota(req.CopilotQuota);
+    }
+
+    if (wasPending && !updated.IsPending && !string.IsNullOrWhiteSpace(updated.ResponseMd))
+    {
+        string? publicBaseUrl = null;
+        if (httpRequest.Host.HasValue)
+        {
+            var pathBase = httpRequest.PathBase.HasValue ? httpRequest.PathBase.Value : string.Empty;
+            publicBaseUrl = $"{httpRequest.Scheme}://{httpRequest.Host.Value}{pathBase}".TrimEnd('/');
+        }
+        _ = ntfyService.NotifyTurnCompletedAsync(updated, req.Repo, req.SessionName, publicBaseUrl);
+    }
+
+    return Results.Ok(updated);
+});
+
+api.MapDelete("/conversations/{conversationId:long}", (long conversationId, HistoryRepository repo) =>
+    repo.DeleteConversation(conversationId) ? Results.NoContent() : Results.NotFound());
 
 api.MapGet("/settings", (HistoryRepository repo) =>
     Results.Ok(repo.GetAppSettings()));

@@ -169,7 +169,7 @@
                 <textarea id="word-comment-textarea"
                           @key="FeedbackOpenNonce"
                           class="word-comment-textarea"
-                          rows="3"
+                          rows="6"
                           placeholder="Add comment… (Alt+Enter: Add to batch • Ctrl+Enter: Send)"
                           value="@FeedbackComment"
                           @oninput="(e) => OnFeedbackCommentInput.InvokeAsync(e.Value?.ToString() ?? string.Empty)"
